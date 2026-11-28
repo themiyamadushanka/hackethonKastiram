@@ -1,0 +1,141 @@
+{
+  "entities": {
+    "UserMedicalProfile": {
+      "title": "UserMedicalProfile",
+      "description": "Driver medical ID and emergency contact configuration synced across PulseShield modules.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Full name of the driver."
+        },
+        "bloodType": {
+          "type": "string",
+          "enum": ["O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-", "Unknown"],
+          "maxLength": 10,
+          "description": "Driver blood type."
+        },
+        "allergies": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Known drug, food, or medical allergies."
+        },
+        "conditions": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Chronic medical conditions or medications."
+        },
+        "emergencyContact": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Primary emergency contact name and phone number."
+        },
+        "webhookUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional HTTPS webhook endpoint for n8n, Twilio, or custom dispatch alerts."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": [
+        "name",
+        "bloodType",
+        "allergies",
+        "conditions",
+        "emergencyContact",
+        "webhookUrl",
+        "updatedAt"
+      ]
+    },
+    "EmergencyIncident": {
+      "title": "EmergencyIncident",
+      "description": "Real-time in-car medical emergency dispatch record shared with the Hospital ER Console and Android App.",
+      "type": "object",
+      "properties": {
+        "driverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated driver UID."
+        },
+        "driverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Driver display name at time of incident."
+        },
+        "snapshotBase64": {
+          "type": "string",
+          "maxLength": 200000,
+          "description": "Compressed base64 JPEG cabin snapshot captured at dispatch."
+        },
+        "gps": {
+          "type": "object",
+          "description": "Latitude and longitude coordinates of the vehicle."
+        },
+        "medicalProfile": {
+          "type": "object",
+          "description": "Snapshot of driver medical ID at the moment of emergency dispatch."
+        },
+        "triageBrief": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Concise AI-generated ER triage brief."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the emergency was triggered."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["CRITICAL", "DISPATCHED", "RESOLVED"],
+          "maxLength": 20,
+          "description": "Current dispatch lifecycle state."
+        },
+        "hospitalEta": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Estimated ambulance arrival time set by Hospital ER Console, or null."
+        }
+      },
+      "required": [
+        "driverId",
+        "driverName",
+        "snapshotBase64",
+        "gps",
+        "medicalProfile",
+        "triageBrief",
+        "timestamp",
+        "status",
+        "hospitalEta"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserMedicalProfile"
+      },
+      "description": "Private medical profile document owned exclusively by user {uid}."
+    },
+    "/emergencies/{docId}": {
+      "schema": {
+        "$ref": "#/entities/EmergencyIncident"
+      },
+      "description": "Active and historical driver emergency incidents synced with Hospital ER Console."
+    },
+    "/admins/{uid}": {
+      "schema": "AdminRole",
+      "description": "Trusted ER dispatcher / administrator roster."
+    }
+  }
+}

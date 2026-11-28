@@ -1,0 +1,211 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'themiyamadushanka370@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidBloodType(bt) {
+      return bt is string && bt.size() >= 1 && bt.size() <= 10 &&
+        bt in ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Unknown'];
+    }
+
+    function isValidWebhookUrl(url) {
+      return url is string && url.size() <= 500 &&
+        (url.size() == 0 || url.matches('^https://.*'));
+    }
+
+    // Pillar 2: Standalone validation helper for UserMedicalProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'name',
+          'bloodType',
+          'allergies',
+          'conditions',
+          'emergencyContact',
+          'webhookUrl',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name',
+          'bloodType',
+          'allergies',
+          'conditions',
+          'emergencyContact',
+          'webhookUrl',
+          'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        isValidBloodType(data.bloodType) &&
+        data.allergies is string && data.allergies.size() <= 300 &&
+        data.conditions is string && data.conditions.size() <= 300 &&
+        data.emergencyContact is string && data.emergencyContact.size() <= 120 &&
+        isValidWebhookUrl(data.webhookUrl) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidGps(gps) {
+      return gps is map &&
+        gps.keys().hasAll(['lat', 'lng']) &&
+        gps.keys().hasOnly(['lat', 'lng']) &&
+        gps.lat is number && gps.lat >= -90 && gps.lat <= 90 &&
+        gps.lng is number && gps.lng >= -180 && gps.lng <= 180;
+    }
+
+    function isValidMedicalSnapshot(profile) {
+      return profile is map &&
+        profile.keys().hasAll([
+          'name',
+          'bloodType',
+          'allergies',
+          'conditions',
+          'emergencyContact'
+        ]) &&
+        profile.keys().hasOnly([
+          'name',
+          'bloodType',
+          'allergies',
+          'conditions',
+          'emergencyContact'
+        ]) &&
+        profile.name is string && profile.name.size() >= 1 && profile.name.size() <= 100 &&
+        isValidBloodType(profile.bloodType) &&
+        profile.allergies is string && profile.allergies.size() <= 300 &&
+        profile.conditions is string && profile.conditions.size() <= 300 &&
+        profile.emergencyContact is string && profile.emergencyContact.size() <= 120;
+    }
+
+    // Pillar 2: Standalone validation helper for EmergencyIncident
+    function isValidEmergency(data) {
+      return data.keys().hasAll([
+          'driverId',
+          'driverName',
+          'snapshotBase64',
+          'gps',
+          'medicalProfile',
+          'triageBrief',
+          'timestamp',
+          'status',
+          'hospitalEta'
+        ]) &&
+        data.keys().hasOnly([
+          'driverId',
+          'driverName',
+          'snapshotBase64',
+          'gps',
+          'medicalProfile',
+          'triageBrief',
+          'timestamp',
+          'status',
+          'hospitalEta'
+        ]) &&
+        isValidId(data.driverId) &&
+        data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100 &&
+        data.snapshotBase64 is string && data.snapshotBase64.size() <= 200000 &&
+        isValidGps(data.gps) &&
+        isValidMedicalSnapshot(data.medicalProfile) &&
+        data.triageBrief is string && data.triageBrief.size() >= 1 && data.triageBrief.size() <= 4000 &&
+        data.timestamp is timestamp &&
+        data.status is string && data.status.size() <= 20 &&
+        data.status in ['CRITICAL', 'DISPATCHED', 'RESOLVED'] &&
+        (data.hospitalEta == null || (data.hospitalEta is string && data.hospitalEta.size() >= 1 && data.hospitalEta.size() <= 40));
+    }
+
+    // Collection: users/{uid} (PII Isolated to owner or verified ER admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(uid) && isOwner(uid) && isValidUserProfile(incoming());
+      allow update: if isValidId(uid) && isOwner(uid) && isValidUserProfile(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'bloodType',
+          'allergies',
+          'conditions',
+          'emergencyContact',
+          'webhookUrl',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // Collection: emergencies/{docId}
+    match /emergencies/{docId} {
+      allow get: if isValidId(docId) && isVerifiedUser() &&
+        (existing().driverId == request.auth.uid || isAdmin());
+      // Pillar 8: No get() or exists() inside allow list
+      allow list: if isVerifiedUser() &&
+        (resource.data.driverId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isValidId(docId) && isVerifiedUser() &&
+        isValidEmergency(incoming()) &&
+        incoming().driverId == request.auth.uid &&
+        incoming().status == 'CRITICAL' &&
+        incoming().hospitalEta == null &&
+        incoming().timestamp == request.time;
+      allow update: if isValidId(docId) && isVerifiedUser() &&
+        isValidEmergency(incoming()) &&
+        incoming().driverId == existing().driverId &&
+        incoming().timestamp == existing().timestamp &&
+        (
+          // Action 1: Verified ER admin/dispatcher assigns dispatch ETA or updates status
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hospitalEta'])
+          ) ||
+          // Action 2: Driver resolves their own active (non-terminal) emergency
+          (
+            existing().driverId == request.auth.uid &&
+            existing().status != 'RESOLVED' &&
+            incoming().status == 'RESOLVED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Collection: admins/{uid} (Read-only self check; managed out-of-band)
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list, write: if false;
+    }
+  }
+}

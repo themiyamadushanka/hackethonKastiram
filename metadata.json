@@ -1,0 +1,6 @@
+{
+  "name": "PulseShield",
+  "description": "Autonomous in-car driver medical monitoring and zero-second emergency response OS with real-time vision tracking, voice verification, AI ER triage, and Firebase hospital sync.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
