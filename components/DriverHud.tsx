@@ -554,6 +554,23 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
     return () => window.clearTimeout(timer);
   }, [stage, countdownSeconds]);
 
+  // MediaPipe WASM prints benign TensorFlow Lite INFO lines to stderr (console.error).
+  // Downgrade only those specific INFO messages to console.info so they do not surface as errors.
+  useEffect(() => {
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      const first = typeof args[0] === 'string' ? args[0] : '';
+      if (/^INFO:\s*Created TensorFlow Lite/i.test(first)) {
+        console.info(...args);
+        return;
+      }
+      origError.apply(console, args);
+    };
+    return () => {
+      console.error = origError;
+    };
+  }, []);
+
   // MediaPipe FaceLandmarker camera startup & 30 FPS detection loop
   const startCamera = useCallback(async () => {
     if (cameraLoading || cameraActive) return;
