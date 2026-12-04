@@ -38,6 +38,31 @@ export interface GpsCoordinates {
 
 export type EmergencyStatus = 'CRITICAL' | 'DISPATCHED' | 'RESOLVED';
 
+export type AmbulanceProgressStatus =
+  | 'DISPATCHED'
+  | 'EN_ROUTE'
+  | 'ARRIVED'
+  | 'COMPLETED';
+
+export interface LiveAmbulanceData {
+  id: string;
+  lat: number | null;
+  lng: number | null;
+  unitNumber: string;
+  driverName: string;
+  status: string;
+  lastUpdatedMs: number | null;
+}
+
+export interface PatientDispatchProgress {
+  emergencyId: string;
+  status: AmbulanceProgressStatus;
+  unitNumber?: string | null;
+  driverName?: string | null;
+  hospitalEta?: string | null;
+  updatedAtMs?: number | null;
+}
+
 export interface EmergencyRecord {
   id: string;
   driverId: string;
@@ -49,6 +74,7 @@ export interface EmergencyRecord {
   timestamp: string;
   status: EmergencyStatus;
   hospitalEta: string | null;
+  assignedAmbulanceId?: string | null;
 }
 
 export type EscalationStage = 'MONITORING' | 'DROWSY_WARNING' | 'VERIFYING' | 'EMERGENCY';

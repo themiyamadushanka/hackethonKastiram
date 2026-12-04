@@ -13,11 +13,25 @@ import {
   ShieldAlert,
   Volume2,
 } from 'lucide-react';
-import type { EmergencyRecord, NearestHospital } from '@/lib/types';
+import type {
+  AmbulanceProgressStatus,
+  EmergencyRecord,
+  LiveAmbulanceData,
+  NearestHospital,
+  PatientDispatchProgress,
+} from '@/lib/types';
+import {
+  formatProgressLabel,
+  normalizeProgressStatus,
+  type AmbulanceTelemetry,
+} from '@/lib/ambulance';
 
 interface BystanderModeProps {
   emergency: EmergencyRecord;
   nearestHospital: NearestHospital | null;
+  liveAmbulance?: LiveAmbulanceData | null;
+  patientProgress?: PatientDispatchProgress | null;
+  ambulanceTelemetry?: AmbulanceTelemetry | null;
   triageError: string | null;
   webhookDispatched: boolean;
   isDemoMode: boolean;
@@ -30,6 +44,9 @@ interface BystanderModeProps {
 export function BystanderMode({
   emergency,
   nearestHospital,
+  liveAmbulance,
+  patientProgress,
+  ambulanceTelemetry,
   triageError,
   webhookDispatched,
   isDemoMode,
@@ -39,6 +56,32 @@ export function BystanderMode({
   onResolve,
 }: BystanderModeProps) {
   const isDispatched = emergency.status === 'DISPATCHED';
+  const progressStatus: AmbulanceProgressStatus | null = isDispatched
+    ? patientProgress?.status ??
+      normalizeProgressStatus(liveAmbulance?.status) ??
+      'DISPATCHED'
+    : null;
+  const activeUnit =
+    liveAmbulance?.unitNumber ||
+    patientProgress?.unitNumber ||
+    emergency.assignedAmbulanceId ||
+    null;
+  const activeDriver =
+    liveAmbulance?.driverName || patientProgress?.driverName || null;
+  const liveEtaLabel =
+    ambulanceTelemetry?.etaLabel ||
+    patientProgress?.hospitalEta ||
+    emergency.hospitalEta ||
+    (nearestHospital ? `${nearestHospital.etaMinutes} min` : 'En Route');
+
+  const dispatchHeadline = !isDispatched
+    ? 'Alert Sent — Awaiting ER'
+    : progressStatus === 'ARRIVED'
+      ? `Ambulance Arrived${activeUnit ? ` • ${activeUnit}` : ''}`
+      : progressStatus === 'COMPLETED'
+        ? `Dispatch Completed${activeUnit ? ` • ${activeUnit}` : ''}`
+        : `Ambulance ${progressStatus ? formatProgressLabel(progressStatus) : 'Dispatched'} • ETA ${liveEtaLabel}`;
+
   const briefLines = emergency.triageBrief
     .split('\n')
     .map((line) => line.trim())
@@ -78,9 +121,7 @@ export function BystanderMode({
                 data-testid="dispatch-status-badge"
                 className="text-2xl font-bold tracking-tight text-[#1D1D1F] sm:text-3xl"
               >
-                {isDispatched
-                  ? `Ambulance Dispatched • ETA ${emergency.hospitalEta || (nearestHospital ? `${nearestHospital.etaMinutes} min` : 'En Route')}`
-                  : 'Alert Sent — Awaiting ER'}
+                {dispatchHeadline}
               </h1>
             </div>
           </div>
@@ -167,37 +208,69 @@ export function BystanderMode({
           </div>
 
           <div className="rounded-3xl border border-white/80 bg-white/80 p-6 shadow-[0_8px_32px_rgba(0,0,0,0.04)] backdrop-blur-2xl">
-            <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#6E6E73]">
-              <span className="inline-flex items-center gap-2">
-                <MapPin className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
-                <span>Nearest Hospital &amp; GPS</span>
-              </span>
-              {nearestHospital?.googleMapsUri && (
-                <a
-                  href={nearestHospital.googleMapsUri}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold text-[#0071E3] hover:underline"
-                >
-                  <span>Route</span>
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </a>
-              )}
-            </div>
-            <p className="mt-3 text-xl font-semibold tracking-tight text-[#1D1D1F]">
-              {nearestHospital ? nearestHospital.name : 'GPS Coordinates Active'}
-            </p>
-            {nearestHospital?.address && (
-              <p className="mt-1 truncate text-xs text-[#6E6E73]">
-                {nearestHospital.address}
-              </p>
+            {isDispatched && activeUnit ? (
+              <>
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#6E6E73]">
+                  <span className="inline-flex items-center gap-2">
+                    <Ambulance
+                      className="h-4 w-4 text-emerald-600"
+                      aria-hidden="true"
+                    />
+                    <span>Assigned Ambulance</span>
+                  </span>
+                  <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                    {progressStatus ? formatProgressLabel(progressStatus) : 'Live'}
+                  </span>
+                </div>
+                <p className="mt-3 text-xl font-semibold tracking-tight text-[#1D1D1F]">
+                  {activeUnit}
+                  {activeDriver ? ` · ${activeDriver}` : ''}
+                </p>
+                <p className="mt-1 text-xs font-medium text-emerald-700">
+                  {ambulanceTelemetry?.distanceKm !== null &&
+                  ambulanceTelemetry?.distanceKm !== undefined
+                    ? `${ambulanceTelemetry.distanceKm} km away · ETA ${liveEtaLabel}`
+                    : `Live ETA: ${liveEtaLabel}`}
+                </p>
+                <p className="mt-2 font-mono text-xs text-[#6E6E73] tabular-nums">
+                  SOS: {emergency.gps.lat.toFixed(4)}, {emergency.gps.lng.toFixed(4)}
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-[#6E6E73]">
+                  <span className="inline-flex items-center gap-2">
+                    <MapPin className="h-4 w-4 text-[#0071E3]" aria-hidden="true" />
+                    <span>Nearest Hospital &amp; GPS</span>
+                  </span>
+                  {nearestHospital?.googleMapsUri && (
+                    <a
+                      href={nearestHospital.googleMapsUri}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-[#0071E3] hover:underline"
+                    >
+                      <span>Route</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+                <p className="mt-3 text-xl font-semibold tracking-tight text-[#1D1D1F]">
+                  {nearestHospital ? nearestHospital.name : 'GPS Coordinates Active'}
+                </p>
+                {nearestHospital?.address && (
+                  <p className="mt-1 truncate text-xs text-[#6E6E73]">
+                    {nearestHospital.address}
+                  </p>
+                )}
+                <p className="mt-2 font-mono text-xs text-[#6E6E73] tabular-nums">
+                  {emergency.gps.lat.toFixed(4)}, {emergency.gps.lng.toFixed(4)}
+                  {nearestHospital
+                    ? ` · ${nearestHospital.distanceKm} km road (${nearestHospital.etaMinutes} min)`
+                    : ''}
+                </p>
+              </>
             )}
-            <p className="mt-2 font-mono text-xs text-[#6E6E73] tabular-nums">
-              {emergency.gps.lat.toFixed(4)}, {emergency.gps.lng.toFixed(4)}
-              {nearestHospital
-                ? ` · ${nearestHospital.distanceKm} km road (${nearestHospital.etaMinutes} min)`
-                : ''}
-            </p>
           </div>
         </div>
 

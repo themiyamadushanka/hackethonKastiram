@@ -27,6 +27,7 @@ import {
   HospitalLookupController,
   NearestHospitalMapPanel,
 } from './NearestHospitalMap';
+import { AmbulanceTrackingMap } from './AmbulanceTrackingMap';
 import {
   INITIAL_TRACKER_STATE,
   LEFT_EYE_INDICES,
@@ -40,22 +41,31 @@ import {
   type NormalizedLandmark,
 } from '@/lib/escalation';
 import {
+  shouldTrackLiveAmbulance,
+  type AmbulanceTelemetry,
+} from '@/lib/ambulance';
+import {
   playDrowsyTone,
   playVerificationChime,
   speakAlert,
   stopSpeech,
 } from '@/lib/audio';
 import {
+  CrossDatabasePermissionError,
   createEmergencyRecord,
   isFirebaseConfigured,
   resolveEmergencyRecord,
+  subscribeToAmbulanceLocation,
   subscribeToEmergency,
+  subscribeToPatientProgress,
 } from '@/lib/firebase';
 import type {
   EmergencyRecord,
   EscalationStage,
   GpsCoordinates,
+  LiveAmbulanceData,
   NearestHospital,
+  PatientDispatchProgress,
 } from '@/lib/types';
 
 const COUNTDOWN_SECONDS = 10;
@@ -78,7 +88,13 @@ interface MediaPipeFaceLandmarker {
   close: () => void;
 }
 
-export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
+export function DriverHud({
+  mapsApiKey,
+  mapId = 'DEMO_MAP_ID',
+}: {
+  mapsApiKey: string;
+  mapId?: string;
+}) {
   const { session, authReady, profile, enterGuestMode } = useAuth();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -97,6 +113,10 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
   const blinkTimestampsRef = useRef<number[]>([]);
   const wasEyesClosedRef = useRef<boolean>(false);
   const emergencyUnsubRef = useRef<(() => void) | null>(null);
+  const demoAmbulanceTimerRef = useRef<number | null>(null);
+  const module4LiveConnectedRef = useRef<boolean>(false);
+  const module4AutoRetryCountRef = useRef<number>(0);
+  const announcedDispatchRef = useRef<boolean>(false);
   const dispatchingRef = useRef<boolean>(false);
 
   const [cameraActive, setCameraActive] = useState(false);
@@ -143,6 +163,20 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
 
   const [activeEmergency, setActiveEmergency] =
     useState<EmergencyRecord | null>(null);
+  const [liveAmbulance, setLiveAmbulance] = useState<LiveAmbulanceData | null>(
+    null
+  );
+  const [patientProgress, setPatientProgress] =
+    useState<PatientDispatchProgress | null>(null);
+  const [ambulanceTrackingError, setAmbulanceTrackingError] = useState<
+    string | null
+  >(null);
+  const [ambulanceRetryNonce, setAmbulanceRetryNonce] = useState(0);
+  const [ambulanceTelemetry, setAmbulanceTelemetry] =
+    useState<AmbulanceTelemetry | null>(null);
+  const [emergencyMapView, setEmergencyMapView] = useState<
+    'ambulance' | 'hospitals'
+  >('ambulance');
   const [triageError, setTriageError] = useState<string | null>(null);
   const [webhookDispatched, setWebhookDispatched] = useState(false);
 
@@ -265,9 +299,136 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
       stopSpeech();
       if (emergencyUnsubRef.current) {
         emergencyUnsubRef.current();
+        emergencyUnsubRef.current = null;
+      }
+      if (demoAmbulanceTimerRef.current !== null) {
+        window.clearInterval(demoAmbulanceTimerRef.current);
+        demoAmbulanceTimerRef.current = null;
       }
     };
   }, [stopCamera]);
+
+  // Clean up emergency & demo timers immediately if the user signs out
+  useEffect(() => {
+    if (session) return;
+    if (emergencyUnsubRef.current) {
+      emergencyUnsubRef.current();
+      emergencyUnsubRef.current = null;
+    }
+    if (demoAmbulanceTimerRef.current !== null) {
+      window.clearInterval(demoAmbulanceTimerRef.current);
+      demoAmbulanceTimerRef.current = null;
+    }
+    announcedDispatchRef.current = false;
+    queueMicrotask(() => {
+      setLiveAmbulance(null);
+      setPatientProgress(null);
+      setAmbulanceTrackingError(null);
+      setAmbulanceTelemetry(null);
+    });
+  }, [session]);
+
+  // Attach real-time listeners to Module 4's named Firestore database
+  // (ai-studio-android-6f038b22-5259-489e-b8d7-235a4818ef07) when emergency is DISPATCHED
+  // with an assignedAmbulanceId. Automatically unsubscribes on RESOLVED, COMPLETED, or sign-out.
+  const activeEmergencyId = activeEmergency?.id ?? null;
+  const activeEmergencyStatus = activeEmergency?.status ?? null;
+  const assignedAmbulanceId = activeEmergency?.assignedAmbulanceId ?? null;
+  const patientProgressStatus = patientProgress?.status ?? null;
+
+  useEffect(() => {
+    const canTrack = shouldTrackLiveAmbulance({
+      signedIn: Boolean(session),
+      emergencyStatus: activeEmergencyStatus,
+      assignedAmbulanceId,
+      patientStatus: patientProgressStatus,
+    });
+
+    const isSimulatedAmbulance = Boolean(
+      assignedAmbulanceId && assignedAmbulanceId.startsWith('sim_')
+    );
+
+    if (
+      !canTrack ||
+      !activeEmergencyId ||
+      !assignedAmbulanceId ||
+      isSimulatedAmbulance ||
+      session?.mode !== 'firebase' ||
+      !isFirebaseConfigured
+    ) {
+      return;
+    }
+
+    let active = true;
+    let retryTimer: number | null = null;
+    queueMicrotask(() => {
+      if (active) {
+        setAmbulanceTrackingError(null);
+      }
+    });
+
+    const unsubAmbulance = subscribeToAmbulanceLocation(
+      assignedAmbulanceId,
+      (ambulanceData) => {
+        if (!active) return;
+        module4LiveConnectedRef.current = Boolean(ambulanceData);
+        module4AutoRetryCountRef.current = 0;
+        setLiveAmbulance(ambulanceData);
+        setAmbulanceTrackingError(null);
+      },
+      (err) => {
+        if (!active) return;
+        module4LiveConnectedRef.current = false;
+        if (err instanceof CrossDatabasePermissionError) {
+          // Handle brief race condition where Module 2 writes emergencies/{id} slightly before
+          // linking driverId on patients/{id} & activePatientId on ambulances/{id} in Module 4.
+          if (module4AutoRetryCountRef.current < 3) {
+            module4AutoRetryCountRef.current += 1;
+            retryTimer = window.setTimeout(() => {
+              if (active) {
+                setAmbulanceRetryNonce((n) => n + 1);
+              }
+            }, 2500);
+            return;
+          }
+          setAmbulanceTrackingError(
+            `Unit ${assignedAmbulanceId} is dispatched, but live GPS sharing is waiting for dispatch ownership linking.`
+          );
+          return;
+        }
+        setAmbulanceTrackingError(
+          'Live ambulance GPS feed temporarily unavailable; showing dispatch details.'
+        );
+      }
+    );
+
+    const unsubPatient = subscribeToPatientProgress(
+      activeEmergencyId,
+      (progressData) => {
+        if (!active) return;
+        setPatientProgress(progressData);
+      },
+      () => {
+        // Patient progress document may not exist or may await Module 2 linking driverId; fail gracefully
+      }
+    );
+
+    return () => {
+      active = false;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      unsubAmbulance();
+      unsubPatient();
+    };
+  }, [
+    session,
+    activeEmergencyId,
+    activeEmergencyStatus,
+    assignedAmbulanceId,
+    patientProgressStatus,
+    ambulanceRetryNonce,
+  ]);
 
   const captureSnapshotBase64 = useCallback((): string => {
     const video = videoRef.current;
@@ -476,6 +637,7 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
         if (emergencyUnsubRef.current) {
           emergencyUnsubRef.current();
         }
+        announcedDispatchRef.current = false;
         emergencyUnsubRef.current = subscribeToEmergency(
           persistedRecord.id,
           (update) => {
@@ -485,13 +647,38 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
                     ...prev,
                     status: update.status,
                     hospitalEta: update.hospitalEta,
+                    assignedAmbulanceId:
+                      update.assignedAmbulanceId ?? prev.assignedAmbulanceId ?? null,
                   }
                 : prev
             );
-            if (update.status === 'DISPATCHED') {
+            if (update.fallbackAmbulance && !module4LiveConnectedRef.current) {
+              setLiveAmbulance(update.fallbackAmbulance);
+              if (
+                update.fallbackAmbulance.lat !== null &&
+                update.fallbackAmbulance.lng !== null
+              ) {
+                setAmbulanceTrackingError(null);
+              }
+            }
+            if (update.status === 'DISPATCHED' && update.assignedAmbulanceId) {
+              setEmergencyMapView('ambulance');
+            }
+            if (update.status === 'DISPATCHED' && !announcedDispatchRef.current) {
+              announcedDispatchRef.current = true;
               speakAlert(
                 `Ambulance dispatched. Estimated arrival ${update.hospitalEta || (nearestHospital ? `${nearestHospital.etaMinutes} minutes` : 'soon')}.`
               );
+            }
+            if (update.status === 'RESOLVED') {
+              if (emergencyUnsubRef.current) {
+                emergencyUnsubRef.current();
+                emergencyUnsubRef.current = null;
+              }
+              setLiveAmbulance(null);
+              setPatientProgress(null);
+              setAmbulanceTelemetry(null);
+              setAmbulanceTrackingError(null);
             }
           }
         );
@@ -875,6 +1062,10 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
       emergencyUnsubRef.current();
       emergencyUnsubRef.current = null;
     }
+    if (demoAmbulanceTimerRef.current !== null) {
+      window.clearInterval(demoAmbulanceTimerRef.current);
+      demoAmbulanceTimerRef.current = null;
+    }
     if (
       activeEmergency &&
       session?.mode === 'firebase' &&
@@ -890,7 +1081,15 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
     }
     trackerRef.current = { ...INITIAL_TRACKER_STATE };
     dispatchingRef.current = false;
+    announcedDispatchRef.current = false;
+    module4LiveConnectedRef.current = false;
+    module4AutoRetryCountRef.current = 0;
     setActiveEmergency(null);
+    setLiveAmbulance(null);
+    setPatientProgress(null);
+    setAmbulanceTrackingError(null);
+    setAmbulanceTelemetry(null);
+    setEmergencyMapView('ambulance');
     setTriageError(null);
     setWebhookDispatched(false);
     setStage('MONITORING');
@@ -901,24 +1100,93 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
   }, [activeEmergency, session]);
 
   const handleSimulateErDispatch = useCallback(() => {
+    if (!activeEmergency) return;
+    if (demoAmbulanceTimerRef.current !== null) {
+      window.clearInterval(demoAmbulanceTimerRef.current);
+      demoAmbulanceTimerRef.current = null;
+    }
+
+    const simAmbulanceId = 'sim_amb_104';
     const etaLabel = nearestHospital
       ? `${nearestHospital.etaMinutes} min`
-      : 'En Route';
+      : '4 min';
+    const patientCoords = activeEmergency.gps;
+    const startCoords: GpsCoordinates = nearestHospital
+      ? { lat: nearestHospital.lat, lng: nearestHospital.lng }
+      : {
+          lat: patientCoords.lat + 0.012,
+          lng: patientCoords.lng - 0.011,
+        };
+
     setActiveEmergency((prev) =>
       prev
         ? {
             ...prev,
             status: 'DISPATCHED',
             hospitalEta: etaLabel,
+            assignedAmbulanceId: simAmbulanceId,
           }
         : prev
     );
+    setEmergencyMapView('ambulance');
+    setLiveAmbulance({
+      id: simAmbulanceId,
+      lat: startCoords.lat,
+      lng: startCoords.lng,
+      unitNumber: 'AMB-104',
+      driverName: 'Kamal Silva',
+      status: 'DISPATCHED',
+      lastUpdatedMs: Date.now(),
+    });
+    setPatientProgress({
+      emergencyId: activeEmergency.id,
+      status: 'DISPATCHED',
+      unitNumber: 'AMB-104',
+      driverName: 'Kamal Silva',
+      hospitalEta: etaLabel,
+      updatedAtMs: Date.now(),
+    });
+
+    // Simulate live ambulance GPS updates advancing toward the driver's SOS position
+    let step = 0;
+    const totalSteps = 12;
+    demoAmbulanceTimerRef.current = window.setInterval(() => {
+      step += 1;
+      const t = Math.min(1, step / totalSteps);
+      const nextLat = startCoords.lat + (patientCoords.lat - startCoords.lat) * t;
+      const nextLng = startCoords.lng + (patientCoords.lng - startCoords.lng) * t;
+      const nextStatus = t >= 1 ? 'ARRIVED' : 'EN_ROUTE';
+
+      setLiveAmbulance({
+        id: simAmbulanceId,
+        lat: nextLat,
+        lng: nextLng,
+        unitNumber: 'AMB-104',
+        driverName: 'Kamal Silva',
+        status: nextStatus,
+        lastUpdatedMs: Date.now(),
+      });
+      setPatientProgress({
+        emergencyId: activeEmergency.id,
+        status: nextStatus,
+        unitNumber: 'AMB-104',
+        driverName: 'Kamal Silva',
+        hospitalEta: t >= 1 ? 'Arrived' : etaLabel,
+        updatedAtMs: Date.now(),
+      });
+
+      if (t >= 1 && demoAmbulanceTimerRef.current !== null) {
+        window.clearInterval(demoAmbulanceTimerRef.current);
+        demoAmbulanceTimerRef.current = null;
+      }
+    }, 2000);
+
     speakAlert(
       nearestHospital
-        ? `Ambulance dispatched from ${nearestHospital.name}. Estimated arrival ${nearestHospital.etaMinutes} minutes.`
-        : 'Ambulance dispatched to your GPS location.'
+        ? `Ambulance AMB-104 dispatched from ${nearestHospital.name}. Estimated arrival ${nearestHospital.etaMinutes} minutes.`
+        : 'Ambulance AMB-104 dispatched to your GPS location.'
     );
-  }, [nearestHospital]);
+  }, [activeEmergency, nearestHospital]);
 
   const handlePlayVoiceFirstAid = useCallback(() => {
     if (!activeEmergency) return;
@@ -984,9 +1252,16 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
     );
   }
 
+  const hasAssignedAmbulance = Boolean(
+    activeEmergency &&
+      activeEmergency.status === 'DISPATCHED' &&
+      activeEmergency.assignedAmbulanceId
+  );
+
   const mapPanelNode = (
     <NearestHospitalMapPanel
       mapsApiKey={mapsApiKey}
+      mapId={mapId}
       driverGps={driverGps}
       gpsSource={gpsSource}
       gpsError={gpsError}
@@ -998,29 +1273,61 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
       onSelectHospital={(hospital) => setSelectedHospitalId(hospital.placeId)}
       onLocateGps={requestLiveGps}
       onPinDriverLocation={handlePinDriverLocation}
+      onShowLiveAmbulance={
+        hasAssignedAmbulance ? () => setEmergencyMapView('ambulance') : undefined
+      }
       onExactRouteMetrics={handleExactRouteMetrics}
     />
   );
 
+  const emergencyMapNode =
+    hasAssignedAmbulance &&
+    activeEmergency &&
+    activeEmergency.assignedAmbulanceId &&
+    emergencyMapView === 'ambulance' ? (
+      <AmbulanceTrackingMap
+        mapsApiKey={mapsApiKey}
+        mapId={mapId}
+        patientGps={activeEmergency.gps}
+        ambulance={liveAmbulance}
+        patientProgress={patientProgress}
+        assignedAmbulanceId={activeEmergency.assignedAmbulanceId}
+        hospitalEta={activeEmergency.hospitalEta}
+        trackingError={ambulanceTrackingError}
+        onRetryTracking={() => {
+          module4AutoRetryCountRef.current = 0;
+          setAmbulanceTrackingError(null);
+          setAmbulanceRetryNonce((n) => n + 1);
+        }}
+        onShowHospitals={() => setEmergencyMapView('hospitals')}
+        onTelemetryChange={setAmbulanceTelemetry}
+      />
+    ) : (
+      mapPanelNode
+    );
+
   const hudBody =
     stage === 'EMERGENCY' && activeEmergency ? (
-      <div className="mx-auto max-w-6xl px-4 pb-16 pt-6">
+      <div className="mx-auto max-w-6xl px-4 pb-16 pt-8">
         <BystanderMode
           emergency={activeEmergency}
           nearestHospital={nearestHospital}
+          liveAmbulance={liveAmbulance}
+          patientProgress={patientProgress}
+          ambulanceTelemetry={ambulanceTelemetry}
           triageError={triageError}
           webhookDispatched={webhookDispatched}
           isDemoMode={
             session.mode === 'demo' || activeEmergency.id.startsWith('demo_')
           }
-          routeMapSlot={mapPanelNode}
+          routeMapSlot={emergencyMapNode}
           onPlayVoiceFirstAid={handlePlayVoiceFirstAid}
           onSimulateErDispatch={handleSimulateErDispatch}
           onResolve={handleResolveEmergency}
         />
       </div>
     ) : (
-      <div className="mx-auto max-w-6xl px-4 pb-16 pt-6">
+      <div className="mx-auto max-w-6xl px-4 pb-16 pt-8">
       {/* Stage 1: Amber Glass Fatigue Toast */}
       {drowsyToastVisible && (
         <div
@@ -1383,7 +1690,7 @@ export function DriverHud({ mapsApiKey }: { mapsApiKey: string }) {
   return (
     <APIProvider
       apiKey={mapsApiKey}
-      libraries={['places', 'routes', 'marker', 'core']}
+      libraries={['places', 'routes', 'marker', 'core', 'maps']}
     >
       <HospitalLookupController
         driverGps={driverGps}

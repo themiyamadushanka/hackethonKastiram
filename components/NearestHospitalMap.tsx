@@ -2,13 +2,14 @@
 
 import { useEffect, useRef } from 'react';
 import {
-  AdvancedMarker,
   Map as GoogleMap,
   Pin,
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
+import { SafeMapMarker, useAdvancedMarkerCapability } from './SafeMapMarker';
 import {
+  Ambulance,
   Compass,
   ExternalLink,
   Hospital,
@@ -444,8 +445,72 @@ function CameraFollowController({
   return null;
 }
 
+function HospitalMapMarkers({
+  driverGps,
+  hospitals,
+  selectedHospital,
+  onSelectHospital,
+}: {
+  driverGps: GpsCoordinates | null;
+  hospitals: NearestHospital[];
+  selectedHospital: NearestHospital | null;
+  onSelectHospital: (hospital: NearestHospital) => void;
+}) {
+  const capabilityMode = useAdvancedMarkerCapability();
+
+  return (
+    <>
+      {driverGps && (
+        <SafeMapMarker
+          position={driverGps}
+          title="Driver Location"
+          zIndex={30}
+          capabilityMode={capabilityMode}
+        >
+          <div className="relative flex h-6 w-6 items-center justify-center">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#0071E3]/40" />
+            <span className="relative inline-flex h-4 w-4 rounded-full border-2 border-white bg-[#0071E3] shadow-md" />
+          </div>
+        </SafeMapMarker>
+      )}
+
+      {hospitals.map((hospital, idx) => {
+        const isSelected = selectedHospital?.placeId === hospital.placeId;
+        return (
+          <SafeMapMarker
+            key={hospital.placeId}
+            position={{ lat: hospital.lat, lng: hospital.lng }}
+            title={`${hospital.name} · ${hospital.distanceKm} km`}
+            zIndex={isSelected ? 25 : 15 - idx}
+            onClick={() => onSelectHospital(hospital)}
+            capabilityMode={capabilityMode}
+            fallbackContent={
+              <div
+                className={`flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-[11px] font-bold text-white shadow-md ${
+                  isSelected ? 'scale-110 bg-red-600' : 'bg-[#0071E3]'
+                }`}
+              >
+                H
+              </div>
+            }
+          >
+            <Pin
+              background={isSelected ? '#DC2626' : '#0071E3'}
+              borderColor="#FFFFFF"
+              glyphColor="#FFFFFF"
+              glyphText="H"
+              scale={isSelected ? 1.15 : 0.92}
+            />
+          </SafeMapMarker>
+        );
+      })}
+    </>
+  );
+}
+
 export interface NearestHospitalMapPanelProps {
   mapsApiKey: string;
+  mapId?: string;
   driverGps: GpsCoordinates | null;
   gpsSource: 'gps' | 'pinned' | 'pending' | 'denied';
   gpsError: string | null;
@@ -457,6 +522,7 @@ export interface NearestHospitalMapPanelProps {
   onSelectHospital: (hospital: NearestHospital) => void;
   onLocateGps: () => void;
   onPinDriverLocation?: (coords: GpsCoordinates) => void;
+  onShowLiveAmbulance?: () => void;
   onExactRouteMetrics?: (metrics: {
     placeId: string;
     distanceKm: number;
@@ -467,6 +533,7 @@ export interface NearestHospitalMapPanelProps {
 
 export function NearestHospitalMapPanel({
   mapsApiKey,
+  mapId = 'DEMO_MAP_ID',
   driverGps,
   gpsSource,
   gpsError,
@@ -478,6 +545,7 @@ export function NearestHospitalMapPanel({
   onSelectHospital,
   onLocateGps,
   onPinDriverLocation,
+  onShowLiveAmbulance,
   onExactRouteMetrics,
 }: NearestHospitalMapPanelProps) {
   const mapCenter = driverGps ?? DEFAULT_MAP_CENTER;
@@ -521,6 +589,17 @@ export function NearestHospitalMapPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onShowLiveAmbulance && (
+            <button
+              type="button"
+              onClick={onShowLiveAmbulance}
+              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-emerald-600/25 transition-all hover:bg-emerald-700"
+            >
+              <Ambulance className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Live Ambulance</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onLocateGps}
@@ -576,7 +655,8 @@ export function NearestHospitalMapPanel({
           </div>
         ) : (
           <GoogleMap
-            mapId="DEMO_MAP_ID"
+            mapId={mapId}
+            reuseMaps={true}
             defaultCenter={mapCenter}
             defaultZoom={mapZoom}
             gestureHandling="greedy"
@@ -596,40 +676,12 @@ export function NearestHospitalMapPanel({
               hasHospital={Boolean(selectedHospital)}
             />
 
-            {driverGps && (
-              <AdvancedMarker
-                position={driverGps}
-                title="Driver Location"
-                zIndex={30}
-              >
-                <div className="relative flex h-6 w-6 items-center justify-center">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#0071E3]/40" />
-                  <span className="relative inline-flex h-4 w-4 rounded-full border-2 border-white bg-[#0071E3] shadow-md" />
-                </div>
-              </AdvancedMarker>
-            )}
-
-            {hospitals.map((hospital, idx) => {
-              const isSelected =
-                selectedHospital?.placeId === hospital.placeId;
-              return (
-                <AdvancedMarker
-                  key={hospital.placeId}
-                  position={{ lat: hospital.lat, lng: hospital.lng }}
-                  title={`${hospital.name} · ${hospital.distanceKm} km`}
-                  zIndex={isSelected ? 25 : 15 - idx}
-                  onClick={() => onSelectHospital(hospital)}
-                >
-                  <Pin
-                    background={isSelected ? '#DC2626' : '#0071E3'}
-                    borderColor="#FFFFFF"
-                    glyphColor="#FFFFFF"
-                    glyphText="H"
-                    scale={isSelected ? 1.15 : 0.92}
-                  />
-                </AdvancedMarker>
-              );
-            })}
+            <HospitalMapMarkers
+              driverGps={driverGps}
+              hospitals={hospitals}
+              selectedHospital={selectedHospital}
+              onSelectHospital={onSelectHospital}
+            />
 
             <DrivingRoutePolyline
               origin={driverGps}

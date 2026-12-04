@@ -429,7 +429,7 @@ const MEDICAL_NAME_PATTERN =
   /\b(hospital|hospitals|medical|clinic|emergency|er|trauma|infirmary|health|healthcare|nursing|sanatorium|dispensary|polyclinic|surgery|surgical|maternity|cardiac|medicare|medcenter|med\s*center|asiri|nawaloka|durdans|apollo|fortis|kaiser|mayo|cedars|langone|ucsf|stanford|mercy|saint|st\.?\s+[a-z]+|general\s+hosp|teaching\s+hosp|base\s+hosp|district\s+hosp|national\s+hosp|rohal|rohal[a-z]*|krankenhaus|hopital|hôpital|clinica|ospedale)\b/i;
 
 const NON_EMERGENCY_CLINIC_PATTERN =
-  /\b(dental|dentist|orthodont\w*|optician|optical|veterinary|pet\s*clinic)\b/i;
+  /\b(dental|dentist|orthodont\w*|optician|optical|veterin\w*|vet\b|pet\s*clinic|animal\s*(hospital|clinic|medical|care))\b/i;
 
 const NON_MEDICAL_NAME_PATTERN =
   /\b(hotel|motel|resort|hostel|inn|guesthouse|restaurant|cafe|bakery|bar|pub|dockyard|supermarket|mart|grocery|hardware|salon|spa|temple|church|mosque|school|college|bookshop|cinema|theater|garage|tyre|tire|motors|showroom|apartments|villa)\b/i;

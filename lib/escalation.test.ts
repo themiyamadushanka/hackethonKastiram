@@ -256,6 +256,18 @@ test('rankHospitalsByRoadDistance selects closest genuine hospital by real drivi
       roadDurationMillis: 60000,
     },
     {
+      placeId: 'animal-hospital',
+      name: 'Animal Hospital',
+      address: 'Ja-Ela, Sri Lanka',
+      lat: 6.9274,
+      lng: 79.8615,
+      primaryType: 'hospital',
+      types: ['hospital'],
+      businessStatus: 'OPERATIONAL',
+      roadDistanceMeters: 300,
+      roadDurationMillis: 60000,
+    },
+    {
       placeId: 'closed-one',
       name: 'Closed Clinic',
       address: '10 Main Rd',

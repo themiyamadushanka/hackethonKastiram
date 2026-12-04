@@ -17,9 +17,18 @@ import {
   DEFAULT_MEDICAL_PROFILE,
   type EmergencyRecord,
   type EmergencyStatus,
+  type LiveAmbulanceData,
   type MedicalProfile,
+  type PatientDispatchProgress,
 } from './types';
 import { validateMedicalProfile } from './escalation';
+import {
+  AMBULANCE_FIRESTORE_DATABASE_ID,
+  isFirestorePermissionError,
+  parseAmbulanceDocument,
+  parseEmergencyFallbackAmbulance,
+  parsePatientProgressDocument,
+} from './ambulance';
 
 export enum OperationType {
   CREATE = 'create',
@@ -105,6 +114,7 @@ const resolvedConfig = resolveFirebaseConfig();
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
+let ambulanceDb: Firestore | null = null;
 
 if (resolvedConfig) {
   try {
@@ -113,17 +123,19 @@ if (resolvedConfig) {
     db = resolvedConfig.firestoreDatabaseId
       ? getFirestore(app, resolvedConfig.firestoreDatabaseId)
       : getFirestore(app);
+    ambulanceDb = getFirestore(app, AMBULANCE_FIRESTORE_DATABASE_ID);
   } catch (err) {
     console.error('Firebase initialization failed; falling back to Demo Mode.', err);
     app = null;
     auth = null;
     db = null;
+    ambulanceDb = null;
   }
 }
 
 export const isFirebaseConfigured = Boolean(app && auth && db);
 export const googleProvider = new GoogleAuthProvider();
-export { app, auth, db };
+export { app, auth, db, ambulanceDb };
 
 let connectionTested = false;
 export async function testFirestoreConnection(): Promise<boolean> {
@@ -309,7 +321,12 @@ export async function createEmergencyRecord(
 
 export function subscribeToEmergency(
   docId: string,
-  onChange: (update: { status: EmergencyStatus; hospitalEta: string | null }) => void,
+  onChange: (update: {
+    status: EmergencyStatus;
+    hospitalEta: string | null;
+    assignedAmbulanceId: string | null;
+    fallbackAmbulance: LiveAmbulanceData | null;
+  }) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   if (!db) {
@@ -320,13 +337,142 @@ export function subscribeToEmergency(
     doc(db, 'emergencies', docId),
     (snapshot) => {
       if (!snapshot.exists()) return;
-      const data = snapshot.data();
+      const data = snapshot.data() as Record<string, unknown>;
       const status = (data.status as EmergencyStatus) || 'CRITICAL';
       const hospitalEta =
-        typeof data.hospitalEta === 'string' ? data.hospitalEta : null;
-      onChange({ status, hospitalEta });
+        typeof data.hospitalEta === 'string' && data.hospitalEta.trim()
+          ? data.hospitalEta.trim()
+          : null;
+      const rawAssignedId =
+        typeof data.assignedAmbulanceId === 'string' &&
+        data.assignedAmbulanceId.trim()
+          ? data.assignedAmbulanceId.trim()
+          : typeof data.ambulanceId === 'string' && data.ambulanceId.trim()
+            ? data.ambulanceId.trim()
+            : null;
+      const fallbackAmbulance = parseEmergencyFallbackAmbulance(
+        rawAssignedId,
+        data
+      );
+      onChange({
+        status,
+        hospitalEta,
+        assignedAmbulanceId: rawAssignedId,
+        fallbackAmbulance,
+      });
     },
     (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+export class CrossDatabasePermissionError extends Error {
+  readonly code = 'permission-denied';
+  readonly path: string;
+
+  constructor(path: string) {
+    super(
+      `Read permission required on Module 4 Firestore database (${AMBULANCE_FIRESTORE_DATABASE_ID}) for ${path}.`
+    );
+    this.name = 'CrossDatabasePermissionError';
+    this.path = path;
+  }
+}
+
+/**
+ * Real-time listener on Module 4's named Firestore database
+ * (`ai-studio-android-6f038b22-5259-489e-b8d7-235a4818ef07`) for live ambulance GPS,
+ * unit number, driver name, status, and lastUpdated.
+ */
+export function subscribeToAmbulanceLocation(
+  ambulanceId: string,
+  onChange: (ambulance: LiveAmbulanceData | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!ambulanceDb || !ambulanceId.trim()) {
+    return () => {};
+  }
+  const cleanId = ambulanceId.trim();
+  const path = `${AMBULANCE_FIRESTORE_DATABASE_ID}/ambulances/${cleanId}`;
+  return onSnapshot(
+    doc(ambulanceDb, 'ambulances', cleanId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onChange(null);
+        return;
+      }
+      onChange(
+        parseAmbulanceDocument(
+          cleanId,
+          snapshot.data() as Record<string, unknown>
+        )
+      );
+    },
+    (error) => {
+      if (isFirestorePermissionError(error)) {
+        const permErr = new CrossDatabasePermissionError(path);
+        console.warn(
+          `[PulseShield] Module 4 Firestore rules denied read on ${path}. Update rules on database ${AMBULANCE_FIRESTORE_DATABASE_ID} to allow verified signed-in drivers to read ambulances/{ambulanceId}.`
+        );
+        onError?.(permErr);
+        return;
+      }
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+/**
+ * Real-time listener on Module 4's named Firestore database
+ * (`ai-studio-android-6f038b22-5259-489e-b8d7-235a4818ef07`) for live patient dispatch
+ * progression (`DISPATCHED`, `EN_ROUTE`, `ARRIVED`, `COMPLETED`).
+ */
+export function subscribeToPatientProgress(
+  emergencyId: string,
+  onChange: (progress: PatientDispatchProgress | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!ambulanceDb || !emergencyId.trim()) {
+    return () => {};
+  }
+  const cleanId = emergencyId.trim();
+  const path = `${AMBULANCE_FIRESTORE_DATABASE_ID}/patients/${cleanId}`;
+  return onSnapshot(
+    doc(ambulanceDb, 'patients', cleanId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onChange(null);
+        return;
+      }
+      onChange(
+        parsePatientProgressDocument(
+          cleanId,
+          snapshot.data() as Record<string, unknown>
+        )
+      );
+    },
+    (error) => {
+      if (isFirestorePermissionError(error)) {
+        const permErr = new CrossDatabasePermissionError(path);
+        console.warn(
+          `[PulseShield] Module 4 Firestore rules denied read on ${path}. Update rules on database ${AMBULANCE_FIRESTORE_DATABASE_ID} to allow verified signed-in drivers to read patients/{emergencyId}.`
+        );
+        onError?.(permErr);
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.GET, path);
       } catch (wrapped) {
