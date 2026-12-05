@@ -3,9 +3,11 @@ import { Plus_Jakarta_Sans, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { AmbientBackdrop } from '@/components/AmbientBackdrop';
 import { AuthProvider } from '@/components/AuthProvider';
+import { ActiveEmergencyProvider } from '@/components/ActiveEmergencyProvider';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { MapsQuotaBanner } from '@/components/MapsQuotaBanner';
 import { Navbar } from '@/components/Navbar';
+import { ReturnToAmbulanceBar } from '@/components/ReturnToAmbulanceBar';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -56,11 +58,14 @@ export default function RootLayout({
         <AmbientBackdrop />
         <ErrorBoundary>
           <AuthProvider>
-            <div className="relative flex min-h-screen flex-col">
-              <MapsQuotaBanner />
-              <Navbar />
-              <main className="flex-1">{children}</main>
-            </div>
+            <ActiveEmergencyProvider>
+              <div className="relative flex min-h-screen flex-col">
+                <MapsQuotaBanner />
+                <Navbar />
+                <ReturnToAmbulanceBar />
+                <main className="flex-1 pb-24 md:pb-8">{children}</main>
+              </div>
+            </ActiveEmergencyProvider>
           </AuthProvider>
         </ErrorBoundary>
       </body>

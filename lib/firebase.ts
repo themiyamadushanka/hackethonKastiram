@@ -2,13 +2,18 @@ import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import {
   getFirestore,
+  collection,
   doc,
   getDoc,
+  getDocs,
   getDocFromServer,
+  limit,
+  query,
   setDoc,
   updateDoc,
   onSnapshot,
   serverTimestamp,
+  where,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -495,3 +500,99 @@ export async function resolveEmergencyRecord(docId: string): Promise<void> {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function fetchUserEmergencies(
+  uid: string
+): Promise<EmergencyRecord[]> {
+  if (!db || !uid.trim()) return [];
+  const path = 'emergencies';
+  try {
+    const q = query(
+      collection(db, 'emergencies'),
+      where('driverId', '==', uid),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const data = docSnap.data() as Record<string, unknown>;
+      const rawTimestamp = data.timestamp as
+        | { toDate?: () => Date }
+        | string
+        | undefined;
+      const isoTimestamp =
+        rawTimestamp && typeof rawTimestamp === 'object' && typeof rawTimestamp.toDate === 'function'
+          ? rawTimestamp.toDate().toISOString()
+          : typeof rawTimestamp === 'string'
+            ? rawTimestamp
+            : new Date().toISOString();
+      const gpsObj =
+        data.gps && typeof data.gps === 'object'
+          ? (data.gps as { lat?: number; lng?: number })
+          : { lat: 0, lng: 0 };
+      const medObj =
+        data.medicalProfile && typeof data.medicalProfile === 'object'
+          ? (data.medicalProfile as Record<string, unknown>)
+          : {};
+      const assignedId =
+        typeof data.assignedAmbulanceId === 'string' &&
+        data.assignedAmbulanceId.trim()
+          ? data.assignedAmbulanceId.trim()
+          : typeof data.ambulanceId === 'string' && data.ambulanceId.trim()
+            ? data.ambulanceId.trim()
+            : null;
+
+      return {
+        id: docSnap.id,
+        driverId: typeof data.driverId === 'string' ? data.driverId : uid,
+        driverName:
+          typeof data.driverName === 'string'
+            ? data.driverName
+            : DEFAULT_MEDICAL_PROFILE.name,
+        snapshotBase64: '',
+        gps: {
+          lat: typeof gpsObj.lat === 'number' ? gpsObj.lat : 0,
+          lng: typeof gpsObj.lng === 'number' ? gpsObj.lng : 0,
+        },
+        medicalProfile: {
+          name:
+            typeof medObj.name === 'string'
+              ? medObj.name
+              : DEFAULT_MEDICAL_PROFILE.name,
+          bloodType:
+            (medObj.bloodType as EmergencyRecord['medicalProfile']['bloodType']) ||
+            DEFAULT_MEDICAL_PROFILE.bloodType,
+          allergies: typeof medObj.allergies === 'string' ? medObj.allergies : '',
+          conditions:
+            typeof medObj.conditions === 'string' ? medObj.conditions : '',
+          emergencyContact:
+            typeof medObj.emergencyContact === 'string'
+              ? medObj.emergencyContact
+              : '',
+        },
+        triageBrief:
+          typeof data.triageBrief === 'string' ? data.triageBrief : '',
+        timestamp: isoTimestamp,
+        status: (data.status as EmergencyStatus) || 'CRITICAL',
+        hospitalEta:
+          typeof data.hospitalEta === 'string' ? data.hospitalEta : null,
+        assignedAmbulanceId: assignedId,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchActiveUserEmergency(
+  uid: string
+): Promise<EmergencyRecord | null> {
+  const records = await fetchUserEmergencies(uid);
+  const active = records.filter(
+    (rec) => rec.status === 'CRITICAL' || rec.status === 'DISPATCHED'
+  );
+  if (active.length === 0) return null;
+  return active.sort(
+    (a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)
+  )[0];
+}
+

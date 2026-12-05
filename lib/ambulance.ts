@@ -459,3 +459,108 @@ export function parseEmergencyFallbackAmbulance(
   };
 }
 
+/**
+ * Distance threshold (in km) within which an allocated ambulance is considered
+ * "very near" and cancellation/reset becomes locked until the trip ends.
+ */
+export const AMBULANCE_CANCEL_LOCK_KM = 0.5;
+
+export type EmergencyMapVisibility = 'waiting' | 'live_map' | 'completed';
+
+export interface CancellationLockState {
+  locked: boolean;
+  isTripCompleted: boolean;
+  actionLabel: string;
+  lockReason: string | null;
+}
+
+/**
+ * Controls whether the emergency screen should show:
+ * - 'waiting': No map — waiting for ER to allocate an ambulance driver
+ * - 'live_map': Active allocated ambulance — show live moving ambulance tracking map
+ * - 'completed': Trip finished / resolved — hide map and show Trip Completed card
+ */
+export function getEmergencyMapVisibility(params: {
+  emergencyStatus: EmergencyStatus | null | undefined;
+  assignedAmbulanceId: string | null | undefined;
+  progressStatus?: AmbulanceProgressStatus | null;
+}): EmergencyMapVisibility {
+  if (
+    params.progressStatus === 'COMPLETED' ||
+    params.emergencyStatus === 'RESOLVED'
+  ) {
+    return 'completed';
+  }
+  if (
+    params.emergencyStatus === 'DISPATCHED' &&
+    Boolean(params.assignedAmbulanceId && params.assignedAmbulanceId.trim())
+  ) {
+    return 'live_map';
+  }
+  return 'waiting';
+}
+
+/**
+ * Determines whether the user is allowed to cancel or reset the active emergency.
+ * Once an allocated ambulance is very near (<= 0.5 km) or ARRIVED, cancellation
+ * and reset are locked until the driver finishes the trip (COMPLETED / RESOLVED).
+ */
+export function getCancellationLockState(params: {
+  emergencyStatus: EmergencyStatus | null | undefined;
+  assignedAmbulanceId: string | null | undefined;
+  distanceKm: number | null | undefined;
+  progressStatus?: AmbulanceProgressStatus | null;
+}): CancellationLockState {
+  const isTripCompleted =
+    params.progressStatus === 'COMPLETED' ||
+    params.emergencyStatus === 'RESOLVED';
+
+  if (isTripCompleted) {
+    return {
+      locked: false,
+      isTripCompleted: true,
+      actionLabel: 'Reset to HUD',
+      lockReason: null,
+    };
+  }
+
+  const hasAssignedAmbulance =
+    params.emergencyStatus === 'DISPATCHED' &&
+    Boolean(params.assignedAmbulanceId && params.assignedAmbulanceId.trim());
+
+  if (!hasAssignedAmbulance) {
+    return {
+      locked: false,
+      isTripCompleted: false,
+      actionLabel: 'Cancel Emergency',
+      lockReason: null,
+    };
+  }
+
+  const isArrived = params.progressStatus === 'ARRIVED';
+  const isVeryNear =
+    typeof params.distanceKm === 'number' &&
+    Number.isFinite(params.distanceKm) &&
+    params.distanceKm <= AMBULANCE_CANCEL_LOCK_KM;
+
+  if (isArrived || isVeryNear) {
+    const distanceNote = isArrived
+      ? 'The allocated ambulance has arrived at your location.'
+      : `The allocated ambulance is very near (${Math.max(0.05, Number((params.distanceKm as number).toFixed(2)))} km away).`;
+    return {
+      locked: true,
+      isTripCompleted: false,
+      actionLabel: 'Cancel Locked',
+      lockReason: `${distanceNote} Cancellation and reset are locked until the driver clicks End Trip.`,
+    };
+  }
+
+  return {
+    locked: false,
+    isTripCompleted: false,
+    actionLabel: 'Cancel Ambulance',
+    lockReason: null,
+  };
+}
+
+

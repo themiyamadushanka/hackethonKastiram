@@ -118,6 +118,31 @@ export interface DriverSession {
   emailVerified: boolean;
 }
 
+export type ActivityEventType =
+  | 'EMERGENCY_TRIGGERED'
+  | 'AMBULANCE_ALLOCATED'
+  | 'AMBULANCE_ARRIVED'
+  | 'AMBULANCE_COMPLETED'
+  | 'AMBULANCE_CANCELLED';
+
+export type ActivityFilter = 'all' | 'ambulance' | 'cancelled' | 'alerts';
+
+export interface ActivityLogEntry {
+  id: string;
+  emergencyId: string;
+  type: ActivityEventType;
+  title: string;
+  description: string;
+  timestamp: string;
+  ambulanceId?: string | null;
+  unitNumber?: string | null;
+  driverName?: string | null;
+  distanceKm?: number | null;
+  etaLabel?: string | null;
+  gps?: GpsCoordinates | null;
+  source?: 'local' | 'cloud';
+}
+
 export const DEFAULT_MEDICAL_PROFILE: MedicalProfile = {
   name: 'Alex Mercer',
   bloodType: 'O+',

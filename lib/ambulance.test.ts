@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AMBULANCE_CANCEL_LOCK_KM,
   AMBULANCE_FIRESTORE_DATABASE_ID,
   computeAmbulanceTelemetry,
   extractAmbulanceCoordinates,
   formatRelativeLastUpdated,
+  getCancellationLockState,
+  getEmergencyMapVisibility,
   hasMovedEnoughForReroute,
   isFirestorePermissionError,
   normalizeProgressStatus,
@@ -239,3 +242,88 @@ test('parseEmergencyFallbackAmbulance reads optional mirrored ambulance fields f
   assert.equal(nested.lng, 79.902);
   assert.equal(nested.driverName, 'Kasun Perera');
 });
+
+test('getEmergencyMapVisibility hides map before allocation and after trip completion', () => {
+  assert.equal(
+    getEmergencyMapVisibility({
+      emergencyStatus: 'CRITICAL',
+      assignedAmbulanceId: null,
+      progressStatus: null,
+    }),
+    'waiting'
+  );
+  assert.equal(
+    getEmergencyMapVisibility({
+      emergencyStatus: 'DISPATCHED',
+      assignedAmbulanceId: '1990-HDYB',
+      progressStatus: 'EN_ROUTE',
+    }),
+    'live_map'
+  );
+  assert.equal(
+    getEmergencyMapVisibility({
+      emergencyStatus: 'DISPATCHED',
+      assignedAmbulanceId: '1990-HDYB',
+      progressStatus: 'COMPLETED',
+    }),
+    'completed'
+  );
+  assert.equal(
+    getEmergencyMapVisibility({
+      emergencyStatus: 'RESOLVED',
+      assignedAmbulanceId: '1990-HDYB',
+      progressStatus: 'ARRIVED',
+    }),
+    'completed'
+  );
+});
+
+test('getCancellationLockState locks cancellation when ambulance is very near or arrived and unlocks after End Trip', () => {
+  const waiting = getCancellationLockState({
+    emergencyStatus: 'CRITICAL',
+    assignedAmbulanceId: null,
+    distanceKm: null,
+    progressStatus: null,
+  });
+  assert.equal(waiting.locked, false);
+  assert.equal(waiting.actionLabel, 'Cancel Emergency');
+
+  const farAway = getCancellationLockState({
+    emergencyStatus: 'DISPATCHED',
+    assignedAmbulanceId: '1990-HDYB',
+    distanceKm: 1.8,
+    progressStatus: 'EN_ROUTE',
+  });
+  assert.equal(farAway.locked, false);
+  assert.equal(farAway.actionLabel, 'Cancel Ambulance');
+
+  const veryNear = getCancellationLockState({
+    emergencyStatus: 'DISPATCHED',
+    assignedAmbulanceId: '1990-HDYB',
+    distanceKm: AMBULANCE_CANCEL_LOCK_KM,
+    progressStatus: 'EN_ROUTE',
+  });
+  assert.equal(veryNear.locked, true);
+  assert.equal(veryNear.actionLabel, 'Cancel Locked');
+  assert.ok(veryNear.lockReason?.includes('End Trip'));
+
+  const arrived = getCancellationLockState({
+    emergencyStatus: 'DISPATCHED',
+    assignedAmbulanceId: '1990-HDYB',
+    distanceKm: 1.2,
+    progressStatus: 'ARRIVED',
+  });
+  assert.equal(arrived.locked, true);
+  assert.equal(arrived.actionLabel, 'Cancel Locked');
+
+  const completed = getCancellationLockState({
+    emergencyStatus: 'DISPATCHED',
+    assignedAmbulanceId: '1990-HDYB',
+    distanceKm: 0,
+    progressStatus: 'COMPLETED',
+  });
+  assert.equal(completed.locked, false);
+  assert.equal(completed.isTripCompleted, true);
+  assert.equal(completed.actionLabel, 'Reset to HUD');
+});
+

@@ -1,5 +1,8 @@
 {
   "/api/triage/route": "app/api/triage/route.js",
   "/page": "app/page.js",
-  "/hud/page": "app/hud/page.js"
+  "/hud/page": "app/hud/page.js",
+  "/login/page": "app/login/page.js",
+  "/activities/page": "app/activities/page.js",
+  "/profile/page": "app/profile/page.js"
 }

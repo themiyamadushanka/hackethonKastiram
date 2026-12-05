@@ -2,18 +2,44 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ShieldPlus, ArrowRight, User } from 'lucide-react';
+import {
+  Activity,
+  Ambulance,
+  HeartPulse,
+  History,
+  Home,
+  ShieldPlus,
+  User,
+} from 'lucide-react';
 import { useAuth } from './AuthProvider';
+import { useActiveEmergency } from './ActiveEmergencyProvider';
 
 const NAV_ITEMS = [
-  { label: 'Home', href: '/' },
-  { label: 'Live HUD', href: '/hud' },
-  { label: 'Medical ID', href: '/profile' },
+  { label: 'Home', mobileLabel: 'Home', href: '/', Icon: Home },
+  { label: 'Live HUD', mobileLabel: 'Live HUD', href: '/hud', Icon: Activity },
+  {
+    label: 'Activities',
+    mobileLabel: 'Activities',
+    href: '/activities',
+    Icon: History,
+  },
+  {
+    label: 'Medical ID',
+    mobileLabel: 'Medical ID',
+    href: '/profile',
+    Icon: HeartPulse,
+  },
 ] as const;
 
 export function Navbar() {
   const pathname = usePathname();
   const { session, syncStatus } = useAuth();
+  const { activeEmergency, emergencyMapVisibility } = useActiveEmergency();
+
+  const hasActiveEmergency = Boolean(activeEmergency);
+  const emergencyIsDispatched =
+    emergencyMapVisibility === 'live_map' ||
+    emergencyMapVisibility === 'completed';
 
   const initials = session?.name
     ? session.name
@@ -25,90 +51,152 @@ export function Navbar() {
     : null;
 
   return (
-    <header className="sticky top-4 z-40 mx-auto w-full max-w-6xl px-4">
-      <div className="flex items-center justify-between gap-2 rounded-full border border-white/80 bg-white/75 px-2.5 py-2 shadow-[0_8px_32px_rgba(0,0,0,0.04)] backdrop-blur-2xl sm:gap-4 sm:px-4">
-        {/* Left: PulseShield Brand + Live Firebase Sync Pill */}
-        <div className="flex shrink-0 items-center gap-2">
-          <Link
-            href="/"
-            aria-label="PulseShield Home"
-            className="flex shrink-0 items-center gap-2 rounded-full py-0.5 pl-0.5 pr-1 text-base font-semibold text-[#1D1D1F] transition-opacity hover:opacity-80 whitespace-nowrap"
-          >
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0071E3] text-white shadow-sm shadow-blue-500/30">
-              <ShieldPlus className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <span className="hidden sm:inline">PulseShield</span>
-          </Link>
+    <>
+      {/* Top Bar: Slim Mobile Header (< md) & 3-Zone Desktop Glass Bar (md+) */}
+      <header className="sticky top-0 z-40 w-full border-b border-black/[0.06] bg-white/85 backdrop-blur-2xl md:top-4 md:mx-auto md:max-w-6xl md:border-b-0 md:bg-transparent md:px-4 md:backdrop-blur-none">
+        <div className="flex h-[52px] items-center justify-between gap-3 px-4 md:h-auto md:gap-6 md:rounded-full md:border md:border-white/80 md:bg-white/80 md:px-4 md:py-2 md:shadow-[0_8px_32px_rgba(0,0,0,0.04)] md:backdrop-blur-2xl">
+          {/* Zone 1: Brand Wordmark + Live Sync State */}
+          <div className="flex shrink-0 items-center gap-2.5">
+            <Link
+              href="/"
+              aria-label="PulseShield Home"
+              className="flex min-h-[44px] shrink-0 items-center gap-2 text-base font-semibold tracking-tight text-[#1D1D1F] transition-opacity hover:opacity-80 whitespace-nowrap md:min-h-0"
+            >
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0071E3] text-white shadow-sm shadow-blue-500/30">
+                <ShieldPlus className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <span>PulseShield</span>
+            </Link>
 
-          <span
-            className="hidden items-center gap-1.5 rounded-full border border-black/5 bg-white/60 px-2.5 py-1 text-xs font-medium text-[#1D1D1F] backdrop-blur-md whitespace-nowrap md:inline-flex"
-            aria-label={
-              syncStatus === 'Synced'
-                ? 'Firebase Cloud Synced'
-                : 'Demo Auth Mode'
-            }
-          >
             <span
-              className={`h-2 w-2 rounded-full ${
-                syncStatus === 'Synced' ? 'bg-emerald-500' : 'bg-[#0071E3]'
-              }`}
-              aria-hidden="true"
-            />
-            {syncStatus}
-          </span>
-        </div>
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#6E6E73] whitespace-nowrap"
+              aria-label={
+                syncStatus === 'Synced'
+                  ? 'Firebase Cloud Synced'
+                  : 'Demo Auth Mode'
+              }
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  syncStatus === 'Synced' ? 'bg-emerald-500' : 'bg-[#0071E3]'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{syncStatus}</span>
+            </span>
+          </div>
 
-        {/* Center: Segmented Glass Links */}
-        <nav
-          aria-label="Primary"
-          className="flex items-center gap-0.5 rounded-full border border-black/5 bg-black/[0.04] p-1 sm:gap-1"
-        >
+          {/* Zone 2: Desktop Segmented Glass Navigation (Hidden on Mobile — Mobile uses iOS Bottom Tab Bar) */}
+          <nav
+            aria-label="Primary"
+            className="hidden items-center gap-1 rounded-full border border-black/5 bg-black/[0.04] p-1 md:flex"
+          >
+            {NAV_ITEMS.map((item) => {
+              const active = pathname === item.href;
+              const isEmergencyHud = item.href === '/hud' && hasActiveEmergency;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors duration-200 whitespace-nowrap shrink-0 ${
+                    active
+                      ? isEmergencyHud
+                        ? emergencyIsDispatched
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'bg-red-600 text-white shadow-sm'
+                        : 'bg-white text-[#1D1D1F] shadow-sm'
+                      : isEmergencyHud
+                        ? emergencyIsDispatched
+                          ? 'text-emerald-700 hover:bg-emerald-500/10'
+                          : 'text-red-700 hover:bg-red-500/10'
+                        : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                  }`}
+                >
+                  {isEmergencyHud && (
+                    <Ambulance className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{isEmergencyHud ? 'Live SOS' : item.label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Single Clean Account / Sign In Action (Unusable Launch HUD button removed) */}
+          <div className="flex shrink-0 items-center">
+            <Link
+              href="/login"
+              aria-label={session ? `Account: ${session.name}` : 'Sign In'}
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 rounded-full border border-black/[0.06] bg-white/80 px-2.5 py-1.5 text-xs font-medium text-[#1D1D1F] backdrop-blur-md transition-all hover:bg-white whitespace-nowrap shrink-0 md:min-h-0 md:min-w-0 md:px-3.5 md:text-sm"
+            >
+              {initials ? (
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#1D1D1F] text-[11px] font-semibold text-white md:h-6 md:w-6">
+                  {initials}
+                </span>
+              ) : (
+                <User className="h-4 w-4 text-[#6E6E73]" aria-hidden="true" />
+              )}
+              <span className="max-w-[92px] truncate sm:max-w-[120px]">
+                {session ? session.name.split(' ')[0] : 'Sign In'}
+              </span>
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Fixed iOS Bottom Tab Bar (< md) */}
+      <nav
+        aria-label="Mobile Navigation"
+        data-testid="mobile-bottom-tab-bar"
+        className="fixed bottom-0 left-0 right-0 z-40 border-t border-black/[0.08] bg-white/92 pb-[env(safe-area-inset-bottom)] shadow-[0_-6px_24px_rgba(0,0,0,0.06)] backdrop-blur-2xl md:hidden"
+      >
+        <div className="mx-auto grid h-16 max-w-lg grid-cols-4 items-center px-1">
           {NAV_ITEMS.map((item) => {
             const active = pathname === item.href;
+            const isEmergencyHud = item.href === '/hud' && hasActiveEmergency;
+            const TabIcon = isEmergencyHud ? Ambulance : item.Icon;
+
+            const activeColor = isEmergencyHud
+              ? emergencyIsDispatched
+                ? 'text-emerald-600'
+                : 'text-red-600'
+              : 'text-[#0071E3]';
+
+            const inactiveColor = isEmergencyHud
+              ? emergencyIsDispatched
+                ? 'text-emerald-700'
+                : 'text-red-600'
+              : 'text-[#6E6E73]';
+
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors duration-200 whitespace-nowrap shrink-0 sm:px-4 sm:text-sm ${
-                  active
-                    ? 'bg-white text-[#1D1D1F] shadow-sm'
-                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-2xl px-1 py-1.5 transition-colors active:scale-95 ${
+                  active ? activeColor : inactiveColor
                 }`}
               >
-                {item.label}
+                <span
+                  className={`flex h-7 w-11 items-center justify-center rounded-full transition-colors ${
+                    active
+                      ? isEmergencyHud
+                        ? emergencyIsDispatched
+                          ? 'bg-emerald-500/15'
+                          : 'bg-red-500/15'
+                        : 'bg-[#0071E3]/12'
+                      : ''
+                  }`}
+                >
+                  <TabIcon className="h-[21px] w-[21px]" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] font-medium leading-none tracking-tight whitespace-nowrap">
+                  {isEmergencyHud ? 'Live SOS' : item.mobileLabel}
+                </span>
               </Link>
             );
           })}
-        </nav>
-
-        {/* Right: User Avatar / Sign In + Launch HUD CTA */}
-        <div className="flex shrink-0 items-center gap-2">
-          <Link
-            href="/login"
-            aria-label={session ? `Account: ${session.name}` : 'Sign In'}
-            className="inline-flex items-center gap-2 rounded-full border border-black/5 bg-white/60 px-2.5 py-1.5 text-xs font-medium text-[#1D1D1F] backdrop-blur-md transition-all hover:bg-white/90 whitespace-nowrap shrink-0 sm:px-3 sm:text-sm"
-          >
-            {initials ? (
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#1D1D1F] text-[11px] font-semibold text-white">
-                {initials}
-              </span>
-            ) : (
-              <User className="h-4 w-4 text-[#6E6E73]" aria-hidden="true" />
-            )}
-            <span className="hidden md:inline">
-              {session ? session.name.split(' ')[0] : 'Sign In'}
-            </span>
-          </Link>
-
-          <Link
-            href="/hud"
-            className="hidden items-center gap-1.5 rounded-full bg-[#0071E3] px-4 py-2 text-xs font-medium text-white shadow-lg shadow-blue-500/25 transition-all hover:bg-[#0077ED] whitespace-nowrap shrink-0 sm:inline-flex sm:text-sm"
-          >
-            <span>Launch HUD</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Link>
         </div>
-      </div>
-    </header>
+      </nav>
+    </>
   );
 }
