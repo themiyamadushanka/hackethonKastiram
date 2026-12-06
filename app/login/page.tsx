@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -30,8 +30,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const googleAuthLockRef = useRef(false);
 
   const handleGoogleAuth = async () => {
+    if (googleAuthLockRef.current || busy) return;
+    googleAuthLockRef.current = true;
     setError(null);
     setBusy(true);
     try {
@@ -42,6 +45,7 @@ export default function LoginPage() {
         err instanceof Error ? err.message : 'Google sign-in failed.';
       setError(msg);
     } finally {
+      googleAuthLockRef.current = false;
       setBusy(false);
     }
   };

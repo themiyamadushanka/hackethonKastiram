@@ -1,5 +1,14 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  inMemoryPersistence,
+  type Auth,
+} from 'firebase/auth';
 import {
   getFirestore,
   collection,
@@ -124,7 +133,23 @@ let ambulanceDb: Firestore | null = null;
 if (resolvedConfig) {
   try {
     app = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedConfig);
-    auth = getAuth(app);
+    if (typeof window !== 'undefined') {
+      try {
+        auth = initializeAuth(app, {
+          persistence: [
+            indexedDBLocalPersistence,
+            browserLocalPersistence,
+            inMemoryPersistence,
+          ],
+          popupRedirectResolver: browserPopupRedirectResolver,
+        });
+      } catch {
+        // Auth was already initialized on this FirebaseApp instance (e.g., Fast Refresh)
+        auth = getAuth(app);
+      }
+    } else {
+      auth = getAuth(app);
+    }
     db = resolvedConfig.firestoreDatabaseId
       ? getFirestore(app, resolvedConfig.firestoreDatabaseId)
       : getFirestore(app);
@@ -140,7 +165,20 @@ if (resolvedConfig) {
 
 export const isFirebaseConfigured = Boolean(app && auth && db);
 export const googleProvider = new GoogleAuthProvider();
-export { app, auth, db, ambulanceDb };
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+export { app, auth, db, ambulanceDb, browserPopupRedirectResolver };
+
+export function isFirebasePopupAssertionError(error: unknown): boolean {
+  const msg =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : typeof error === 'object' && error !== null && 'message' in error
+          ? String((error as { message?: unknown }).message ?? '')
+          : '';
+  return /Pending promise was never set/i.test(msg);
+}
 
 let connectionTested = false;
 export async function testFirestoreConnection(): Promise<boolean> {

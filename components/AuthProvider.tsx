@@ -6,6 +6,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -19,8 +20,10 @@ import {
 } from 'firebase/auth';
 import {
   auth,
+  browserPopupRedirectResolver,
   googleProvider,
   isFirebaseConfigured,
+  isFirebasePopupAssertionError,
   testFirestoreConnection,
   fetchUserMedicalProfile,
   saveUserMedicalProfile,
@@ -88,6 +91,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [profile, setProfile] = useState<MedicalProfile>(DEFAULT_MEDICAL_PROFILE);
   const [profileSynced, setProfileSynced] = useState(false);
+  const googleSignInPromiseRef = useRef<Promise<void> | null>(null);
+
+  // Guard against known @firebase/auth 13.4.0 PopupOperation.onAuthEvent race where
+  // a late post-close authEvent rejects after pendingPromise was already cleared.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      const joined = args
+        .map((arg) =>
+          typeof arg === 'string'
+            ? arg
+            : arg instanceof Error
+              ? arg.message
+              : ''
+        )
+        .join(' ');
+      if (/Pending promise was never set/i.test(joined)) {
+        console.warn('[PulseShield Auth] Suppressed Firebase popup race assertion.');
+        return;
+      }
+      origError.apply(console, args);
+    };
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      if (isFirebasePopupAssertionError(event.reason)) {
+        event.preventDefault();
+      }
+    };
+    const handleWindowError = (event: ErrorEvent) => {
+      if (
+        isFirebasePopupAssertionError(event.error) ||
+        isFirebasePopupAssertionError(event.message)
+      ) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    window.addEventListener('error', handleWindowError);
+    return () => {
+      console.error = origError;
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+      window.removeEventListener('error', handleWindowError);
+    };
+  }, []);
 
   const hydrateFirebaseProfile = useCallback(async (user: User) => {
     const fallbackName = user.displayName || user.email?.split('@')[0] || 'Driver';
@@ -170,7 +217,71 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'Firebase is running in Demo Mode. Use Guest Driver Mode for immediate access.'
       );
     }
-    await signInWithPopup(auth, googleProvider);
+
+    // Single-flight lock prevents overlapping PopupOperation instances that trigger
+    // @firebase/auth "INTERNAL ASSERTION FAILED: Pending promise was never set".
+    if (googleSignInPromiseRef.current) {
+      return googleSignInPromiseRef.current;
+    }
+
+    const activeAuth = auth;
+    const runSignIn = (async () => {
+      try {
+        if (typeof activeAuth.authStateReady === 'function') {
+          await activeAuth.authStateReady();
+        }
+        await signInWithPopup(
+          activeAuth,
+          googleProvider,
+          browserPopupRedirectResolver
+        );
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : '';
+        const isPopupRace =
+          code === 'auth/popup-closed-by-user' ||
+          code === 'auth/cancelled-popup-request' ||
+          isFirebasePopupAssertionError(err);
+
+        // In Firebase 13.x popup races, token exchange may still finish right after close.
+        if (isPopupRace) {
+          await new Promise((resolve) => window.setTimeout(resolve, 450));
+          if (activeAuth.currentUser) {
+            return;
+          }
+          if (code === 'auth/popup-closed-by-user') {
+            throw new Error(
+              'Google sign-in popup was closed before completing. Please try again.'
+            );
+          }
+          throw new Error(
+            'Google sign-in was interrupted. Please tap Continue with Google again.'
+          );
+        }
+
+        if (code === 'auth/popup-blocked') {
+          throw new Error(
+            'Popups are blocked in this browser. Allow popups for this site and try again.'
+          );
+        }
+        if (code === 'auth/unauthorized-domain') {
+          throw new Error(
+            'This domain is not yet authorized in Firebase Auth. Use Guest Driver Mode or add this domain in Firebase Console.'
+          );
+        }
+
+        throw err instanceof Error
+          ? err
+          : new Error('Google sign-in failed. Please try again.');
+      } finally {
+        googleSignInPromiseRef.current = null;
+      }
+    })();
+
+    googleSignInPromiseRef.current = runSignIn;
+    return runSignIn;
   }, []);
 
   const signInWithEmail = useCallback(
