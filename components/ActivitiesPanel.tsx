@@ -15,14 +15,12 @@ import {
   MapPin,
   RefreshCw,
   ShieldAlert,
-  Trash2,
   UserCheck,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import {
   ACTIVITIES_UPDATED_EVENT,
-  clearLocalActivities,
   computeActivitySummary,
   filterActivities,
   loadLocalActivities,
@@ -255,23 +253,6 @@ export function ActivitiesPanel() {
     [allActivities, activeFilter]
   );
 
-  const hasUnsyncedLocalOnly = useMemo(() => {
-    const cloudKeys = new Set(
-      cloudActivities.map((item) => `${item.emergencyId}::${item.type}`)
-    );
-    return localEntries.some(
-      (item) =>
-        item.source !== 'cloud' &&
-        !cloudKeys.has(`${item.emergencyId}::${item.type}`)
-    );
-  }, [cloudActivities, localEntries]);
-
-  const handleClearLocal = () => {
-    if (!session) return;
-    clearLocalActivities(session.uid);
-    setLocalEntries([]);
-  };
-
   const handleRetrySync = () => {
     setSyncRetryNonce((n) => n + 1);
   };
@@ -343,16 +324,6 @@ export function ActivitiesPanel() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {hasUnsyncedLocalOnly && (
-            <button
-              type="button"
-              onClick={handleClearLocal}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-black/10 bg-white/80 px-4 py-2 text-xs font-medium text-[#6E6E73] transition-all hover:bg-white hover:text-[#1D1D1F] whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Clear Local Cache</span>
-            </button>
-          )}
           <Link
             href="/hud"
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#0071E3] px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-500/25 transition-all hover:bg-[#0077ED] whitespace-nowrap"

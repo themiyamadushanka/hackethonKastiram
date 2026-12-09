@@ -1,4 +1,4 @@
 {
-  "/hud/page": "app/hud/page.js",
-  "/login/page": "app/login/page.js"
+  "/login/page": "app/login/page.js",
+  "/activities/page": "app/activities/page.js"
 }

@@ -21,10 +21,10 @@
       "static/chunks/main-app.js",
       "static/chunks/app/login/page.js"
     ],
-    "/hud/page": [
+    "/activities/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/hud/page.js"
+      "static/chunks/app/activities/page.js"
     ]
   }
 }
