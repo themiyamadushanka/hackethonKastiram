@@ -43,12 +43,19 @@ When a driver suffers a sudden medical emergency or loses consciousness behind t
 ## 🏗️ System Architecture
 
 ```mermaid
-flowchart LR
-    A["Driver Webapp / Mobile HUD<br/>MediaPipe 30 FPS + 10s Shield"] -->|"Stage 3: CRITICAL Alert<br/>GPS + Snapshot + Medical ID"| B[("Firebase Firestore<br/>Real-Time Sync")]
-    B -->|"Live Incident Stream"| C["1990 Control Room Console<br/>Fleet Map + Gemini AI Allocator"]
-    D["Ambulance Android App<br/>Live GPS + Free/In-Trip Toggle"] <-->|"Real-Time Telemetry &<br/>Mission Allocation"| B
+flowchart TD
+    A["Driver Webapp / HUD<br/>MediaPipe 30 FPS + 10s Shield"]
+    B[("Firebase Firestore<br/>Real-Time Sync")]
+    C["1990 Control Room<br/>Fleet Map + Gemini Allocator"]
+    D["Ambulance Android App<br/>Live GPS + Status Toggle"]
+
+    A -->|"CRITICAL Alert<br/>GPS + Photo + Medical ID"| B
+    B -->|"Live Incident Stream"| C
     C -->|"1-Click Allocate + ETA"| B
-    B -->|"Live Ambulance ETA &<br/>Bystander First-Aid Mode"| A
+    B <-->|"Telemetry & Dispatch"| D
+    B -->|"Live ETA & First-Aid Mode"| A
+```
+
 ```
 
 ---
