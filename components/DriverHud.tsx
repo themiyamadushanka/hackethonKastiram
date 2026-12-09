@@ -24,10 +24,7 @@ import { useActiveEmergency } from './ActiveEmergencyProvider';
 import { AlertnessRing } from './AlertnessRing';
 import { VerificationModal } from './VerificationModal';
 import { BystanderMode } from './BystanderMode';
-import {
-  HospitalLookupController,
-  NearestHospitalMapPanel,
-} from './NearestHospitalMap';
+import { HospitalLookupController } from './NearestHospitalMap';
 import { AmbulanceTrackingMap } from './AmbulanceTrackingMap';
 import {
   INITIAL_TRACKER_STATE,
@@ -138,33 +135,25 @@ export function DriverHud({
     'Prolonged unresponsiveness detected'
   );
 
-  // Live Driver GPS & Real Google Maps Platform Hospital Routing State
+  // Live Driver GPS & Nearest Hospital Lookup State
   const [driverGps, setDriverGps] = useState<GpsCoordinates | null>(null);
-  const [gpsSource, setGpsSource] = useState<
-    'gps' | 'pinned' | 'pending' | 'denied'
-  >('pending');
+  const [gpsSource, setGpsSource] = useState<'gps' | 'pending' | 'denied'>(
+    'pending'
+  );
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [nearbyHospitals, setNearbyHospitals] = useState<NearestHospital[]>([]);
-  const [selectedHospitalId, setSelectedHospitalId] = useState<string | null>(
-    null
-  );
   const [hospitalLoading, setHospitalLoading] = useState(false);
   const [hospitalLookupError, setHospitalLookupError] = useState<string | null>(
     null
   );
   const [hospitalRefreshNonce, setHospitalRefreshNonce] = useState(0);
 
-  const nearestHospital: NearestHospital | null =
-    nearbyHospitals.find((h) => h.placeId === selectedHospitalId) ??
-    nearbyHospitals[0] ??
-    null;
+  const nearestHospital: NearestHospital | null = nearbyHospitals[0] ?? null;
 
   const requestLiveGps = useCallback(() => {
     if (typeof window === 'undefined' || !('geolocation' in navigator)) {
       setGpsSource('denied');
-      setGpsError(
-        'Geolocation unavailable. Tap anywhere on the map to set driver position.'
-      );
+      setGpsError('Geolocation is unavailable on this device.');
       return;
     }
     setGpsSource('pending');
@@ -183,8 +172,8 @@ export function DriverHud({
         setGpsSource('denied');
         setGpsError(
           err.code === 1
-            ? 'GPS permission denied. Allow location or tap the map to pin your position.'
-            : 'Unable to acquire GPS fix. Tap the map to pin your position.'
+            ? 'GPS permission denied. Allow location access in your browser.'
+            : 'Unable to acquire GPS fix. Tap Locate GPS to retry.'
         );
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
@@ -198,46 +187,14 @@ export function DriverHud({
     });
   }, [requestLiveGps]);
 
-  const handlePinDriverLocation = useCallback((coords: GpsCoordinates) => {
-    setDriverGps(coords);
-    setGpsSource('pinned');
-    setGpsError(null);
-    setHospitalRefreshNonce((n) => n + 1);
-  }, []);
-
   const handleHospitalResults = useCallback((hospitals: NearestHospital[]) => {
     setNearbyHospitals(hospitals);
-    setSelectedHospitalId(hospitals[0]?.placeId ?? null);
   }, []);
 
   const handleHospitalStatus = useCallback(
     (status: { loading: boolean; error: string | null }) => {
       setHospitalLoading(status.loading);
       setHospitalLookupError(status.error);
-    },
-    []
-  );
-
-  const handleExactRouteMetrics = useCallback(
-    (metrics: {
-      placeId: string;
-      distanceKm: number;
-      distanceMeters: number;
-      etaMinutes: number;
-    }) => {
-      setNearbyHospitals((prev) =>
-        prev.map((h) =>
-          h.placeId === metrics.placeId
-            ? {
-                ...h,
-                distanceKm: metrics.distanceKm,
-                distanceMeters: metrics.distanceMeters,
-                etaMinutes: metrics.etaMinutes,
-                isRoadDistance: true,
-              }
-            : h
-        )
-      );
     },
     []
   );
@@ -822,25 +779,6 @@ export function DriverHud({
     );
   }
 
-  const mapPanelNode = (
-    <NearestHospitalMapPanel
-      mapsApiKey={mapsApiKey}
-      mapId={mapId}
-      driverGps={driverGps}
-      gpsSource={gpsSource}
-      gpsError={gpsError}
-      hospitals={nearbyHospitals}
-      selectedHospital={nearestHospital}
-      loading={hospitalLoading}
-      lookupError={hospitalLookupError}
-      emergencyMode={false}
-      onSelectHospital={(hospital) => setSelectedHospitalId(hospital.placeId)}
-      onLocateGps={requestLiveGps}
-      onPinDriverLocation={handlePinDriverLocation}
-      onExactRouteMetrics={handleExactRouteMetrics}
-    />
-  );
-
   // Show the live ambulance map ONLY after an ambulance is allocated and BEFORE the trip completes.
   const emergencyMapNode =
     emergencyMapVisibility === 'live_map' &&
@@ -956,22 +894,11 @@ export function DriverHud({
 
           <button
             type="button"
-            onClick={() => triggerDrowsyWarning()}
-            className="inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-900 backdrop-blur-md transition-all hover:bg-amber-500/20 whitespace-nowrap sm:text-sm"
-          >
-            <AlertTriangle className="h-4 w-4 text-amber-600" aria-hidden="true" />
-            <span>Simulate Drowsy</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              startVerificationCountdown('Simulated driver fainting episode')
-            }
+            onClick={() => startVerificationCountdown('Manual SOS triggered')}
             className="inline-flex items-center gap-2 rounded-full border border-red-400/40 bg-red-500/12 px-4 py-2 text-xs font-semibold text-red-700 backdrop-blur-md transition-all hover:bg-red-500/20 whitespace-nowrap sm:text-sm"
           >
             <ShieldAlert className="h-4 w-4 text-red-600" aria-hidden="true" />
-            <span>Simulate Faint</span>
+            <span>SOS</span>
           </button>
         </div>
       </div>
@@ -1119,9 +1046,7 @@ export function DriverHud({
                     ? 'Calculating...'
                     : gpsSource === 'gps'
                       ? 'Live GPS'
-                      : gpsSource === 'pinned'
-                        ? 'Pinned GPS'
-                        : 'Locate GPS'}
+                      : 'Locate GPS'}
                 </span>
               </button>
             </div>
@@ -1155,7 +1080,7 @@ export function DriverHud({
                     ? nearestHospital.address || 'Verified Google Maps Hospital'
                     : hospitalLookupError ||
                       gpsError ||
-                      'Tap map below to choose location'}
+                      'Locating closest hospital via GPS'}
                 </p>
               </div>
             </div>
@@ -1224,9 +1149,6 @@ export function DriverHud({
           </div>
         </div>
       </div>
-
-      {/* Live Interactive Google Map & Road-KM Nearest Hospitals Panel */}
-      <div className="mt-6">{mapPanelNode}</div>
 
       {/* Stage 2: 10-Second Verification Countdown Modal */}
       {stage === 'VERIFYING' && (

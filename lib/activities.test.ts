@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildActivityDocumentId,
   computeActivitySummary,
   filterActivities,
   mergeActivitiesWithCloudEmergencies,
+  mergeAllActivities,
+  sanitizeActivityPayload,
   upsertActivityEntry,
 } from './activities';
 import type { ActivityLogEntry, EmergencyRecord } from './types';
@@ -149,4 +152,154 @@ test('mergeActivitiesWithCloudEmergencies appends unseen cloud incidents without
   assert.equal(merged[1].emergencyId, 'em_cloud_only');
   assert.equal(merged[1].type, 'AMBULANCE_COMPLETED');
   assert.equal(merged[1].source, 'cloud');
+});
+
+test('buildActivityDocumentId enforces Firestore ID pattern and 128-char bound', () => {
+  const cleanId = buildActivityDocumentId('em_1733500000_abc', 'AMBULANCE_ALLOCATED');
+  assert.equal(cleanId, 'em_1733500000_abc_AMBULANCE_ALLOCATED');
+  assert.match(cleanId, /^[a-zA-Z0-9_-]{1,128}$/);
+
+  const messyId = buildActivityDocumentId(
+    '../../bad$id/' + 'x'.repeat(200),
+    'AMBULANCE_COMPLETED'
+  );
+  assert.match(messyId, /^[a-zA-Z0-9_-]{1,128}$/);
+  assert.ok(messyId.length <= 128);
+});
+
+test('sanitizeActivityPayload bounds fields to match firebase-blueprint.json and rejects invalid IDs', () => {
+  assert.equal(
+    sanitizeActivityPayload('', {
+      emergencyId: 'em_1',
+      type: 'EMERGENCY_TRIGGERED',
+      title: 'SOS',
+      description: 'Desc',
+    }),
+    null
+  );
+
+  const sanitized = sanitizeActivityPayload('uid_123', {
+    emergencyId: 'em_999',
+    type: 'AMBULANCE_ARRIVED',
+    title: 'A'.repeat(220),
+    description: 'B'.repeat(700),
+    ambulanceId: '1990-HDYB',
+    unitNumber: 'U'.repeat(90),
+    driverName: 'D'.repeat(150),
+    distanceKm: 0.3456,
+    etaLabel: 'E'.repeat(60),
+    gps: { lat: 6.9271, lng: 79.8612 },
+  });
+
+  assert.ok(sanitized);
+  assert.equal(sanitized.activityId, 'em_999_AMBULANCE_ARRIVED');
+  assert.equal(sanitized.payload.driverId, 'uid_123');
+  assert.equal(sanitized.payload.title.length, 160);
+  assert.equal(sanitized.payload.description.length, 500);
+  assert.equal(sanitized.payload.unitNumber?.length, 64);
+  assert.equal(sanitized.payload.driverName?.length, 100);
+  assert.equal(sanitized.payload.etaLabel?.length, 40);
+  assert.equal(sanitized.payload.distanceKm, 0.35);
+  assert.deepEqual(sanitized.payload.gps, { lat: 6.9271, lng: 79.8612 });
+
+  const invalidNumbers = sanitizeActivityPayload('uid_123', {
+    emergencyId: 'em_999',
+    type: 'AMBULANCE_CANCELLED',
+    title: 'Cancelled',
+    description: 'Cancelled by user',
+    distanceKm: -5,
+    gps: { lat: 999, lng: 0 },
+  });
+  assert.ok(invalidNumbers);
+  assert.equal(invalidNumbers.payload.distanceKm, null);
+  assert.equal(invalidNumbers.payload.gps, null);
+});
+
+test('mergeAllActivities prioritizes cloud subcollection records over local cache and legacy emergencies', () => {
+  const cloudActivities: ActivityLogEntry[] = [
+    {
+      id: 'em_1_AMBULANCE_ALLOCATED',
+      emergencyId: 'em_1',
+      type: 'AMBULANCE_ALLOCATED',
+      title: 'Cloud Allocated · 1990-HDYB',
+      description: 'From Firestore subcollection',
+      timestamp: '2026-12-06T10:05:00.000Z',
+      unitNumber: '1990-HDYB',
+      driverName: 'Kamal',
+      source: 'cloud',
+    },
+  ];
+  const localEntries: ActivityLogEntry[] = [
+    {
+      id: 'loc_dup',
+      emergencyId: 'em_1',
+      type: 'AMBULANCE_ALLOCATED',
+      title: 'Local Duplicate',
+      description: 'Should be deduped by cloud record',
+      timestamp: '2026-12-06T10:04:00.000Z',
+      source: 'local',
+    },
+    {
+      id: 'loc_only',
+      emergencyId: 'em_1',
+      type: 'EMERGENCY_TRIGGERED',
+      title: 'Local SOS Triggered',
+      description: 'Not yet uploaded',
+      timestamp: '2026-12-06T10:00:00.000Z',
+      source: 'local',
+    },
+  ];
+  const legacyEmergencies: EmergencyRecord[] = [
+    {
+      id: 'em_1',
+      driverId: 'u1',
+      driverName: 'Themiya',
+      snapshotBase64: '',
+      gps: { lat: 7.07, lng: 79.9 },
+      medicalProfile: {
+        name: 'Themiya',
+        bloodType: 'B-',
+        allergies: '',
+        conditions: '',
+        emergencyContact: '',
+      },
+      triageBrief: 'Brief',
+      timestamp: '2026-12-06T10:00:00.000Z',
+      status: 'DISPATCHED',
+      hospitalEta: '4 min',
+      assignedAmbulanceId: '1990-HDYB',
+    },
+    {
+      id: 'em_legacy',
+      driverId: 'u1',
+      driverName: 'Themiya',
+      snapshotBase64: '',
+      gps: { lat: 7.07, lng: 79.9 },
+      medicalProfile: {
+        name: 'Themiya',
+        bloodType: 'B-',
+        allergies: '',
+        conditions: '',
+        emergencyContact: '',
+      },
+      triageBrief: 'Brief',
+      timestamp: '2026-12-05T08:00:00.000Z',
+      status: 'RESOLVED',
+      hospitalEta: '3 min',
+      assignedAmbulanceId: 'AMB-99',
+    },
+  ];
+
+  const merged = mergeAllActivities(
+    cloudActivities,
+    localEntries,
+    legacyEmergencies
+  );
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].title, 'Cloud Allocated · 1990-HDYB');
+  assert.equal(merged[0].source, 'cloud');
+  assert.equal(merged[1].title, 'Local SOS Triggered');
+  assert.equal(merged[1].source, 'local');
+  assert.equal(merged[2].emergencyId, 'em_legacy');
+  assert.equal(merged[2].source, 'cloud');
 });

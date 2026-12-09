@@ -53,6 +53,99 @@
         "updatedAt"
       ]
     },
+    "DriverActivity": {
+      "title": "DriverActivity",
+      "description": "Immutable per-driver activity milestone recorded during emergency alerts, ambulance dispatches, arrivals, completions, and cancellations.",
+      "type": "object",
+      "properties": {
+        "driverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated owner UID matching the parent user document."
+        },
+        "emergencyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Associated emergency incident identifier."
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "EMERGENCY_TRIGGERED",
+            "AMBULANCE_ALLOCATED",
+            "AMBULANCE_ARRIVED",
+            "AMBULANCE_COMPLETED",
+            "AMBULANCE_CANCELLED"
+          ],
+          "maxLength": 32,
+          "description": "Emergency or ambulance lifecycle milestone type."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Short human-readable headline for the activity event."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Plain-language summary of what occurred."
+        },
+        "ambulanceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Assigned ambulance identifier, or null when not assigned."
+        },
+        "unitNumber": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Ambulance unit callsign/plate, or null."
+        },
+        "driverName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Assigned ambulance driver name, or null."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Measured distance in kilometers at milestone time (0..5000), or null."
+        },
+        "etaLabel": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Estimated arrival or completion status label, or null."
+        },
+        "gps": {
+          "type": "object",
+          "description": "Latitude and longitude coordinates of the incident, or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the activity milestone was recorded."
+        }
+      },
+      "required": [
+        "driverId",
+        "emergencyId",
+        "type",
+        "title",
+        "description",
+        "ambulanceId",
+        "unitNumber",
+        "driverName",
+        "distanceKm",
+        "etaLabel",
+        "gps",
+        "createdAt"
+      ]
+    },
     "EmergencyIncident": {
       "title": "EmergencyIncident",
       "description": "Real-time in-car medical emergency dispatch record shared with the Hospital ER Console and Android App.",
@@ -105,6 +198,12 @@
           "type": "string",
           "maxLength": 40,
           "description": "Estimated ambulance arrival time set by Hospital ER Console, or null."
+        },
+        "assignedAmbulanceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional ambulance document ID assigned by Hospital ER Console."
         }
       },
       "required": [
@@ -126,6 +225,12 @@
         "$ref": "#/entities/UserMedicalProfile"
       },
       "description": "Private medical profile document owned exclusively by user {uid}."
+    },
+    "/users/{uid}/activities/{activityId}": {
+      "schema": {
+        "$ref": "#/entities/DriverActivity"
+      },
+      "description": "Permanent, immutable per-driver activity log of SOS alerts, ambulance dispatches, arrivals, completed trips, and cancellations."
     },
     "/emergencies/{docId}": {
       "schema": {

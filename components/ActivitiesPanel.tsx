@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
+  AlertCircle,
   Ambulance,
   ArrowRight,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   History,
   Lock,
   MapPin,
+  RefreshCw,
   ShieldAlert,
   Trash2,
   UserCheck,
@@ -24,9 +26,15 @@ import {
   computeActivitySummary,
   filterActivities,
   loadLocalActivities,
-  mergeActivitiesWithCloudEmergencies,
+  markLocalActivitySynced,
+  mergeAllActivities,
 } from '@/lib/activities';
-import { fetchUserEmergencies, isFirebaseConfigured } from '@/lib/firebase';
+import {
+  fetchUserActivities,
+  fetchUserEmergencies,
+  isFirebaseConfigured,
+  saveUserActivity,
+} from '@/lib/firebase';
 import type {
   ActivityEventType,
   ActivityFilter,
@@ -103,11 +111,23 @@ function getEventPresentation(type: ActivityEventType): {
 export function ActivitiesPanel() {
   const { session, authReady, enterGuestMode } = useAuth();
   const [localEntries, setLocalEntries] = useState<ActivityLogEntry[]>([]);
+  const [cloudActivities, setCloudActivities] = useState<ActivityLogEntry[]>(
+    []
+  );
   const [cloudEmergencies, setCloudEmergencies] = useState<EmergencyRecord[]>(
     []
   );
   const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [syncRetryNonce, setSyncRetryNonce] = useState(0);
   const [activeFilter, setActiveFilter] = useState<ActivityFilter>('all');
+
+  const isCloudEligible = Boolean(
+    session &&
+      session.mode === 'firebase' &&
+      session.emailVerified &&
+      isFirebaseConfigured
+  );
 
   const refreshLocal = useCallback(() => {
     if (!session) {
@@ -131,31 +151,85 @@ export function ActivitiesPanel() {
   }, [refreshLocal]);
 
   useEffect(() => {
-    if (
-      !session ||
-      session.mode !== 'firebase' ||
-      !session.emailVerified ||
-      !isFirebaseConfigured
-    ) {
+    if (!session || !isCloudEligible) {
       queueMicrotask(() => {
+        setCloudActivities([]);
         setCloudEmergencies([]);
+        setCloudSyncError(null);
       });
       return;
     }
 
+    const uid = session.uid;
     let cancelled = false;
     queueMicrotask(() => {
-      if (!cancelled) setCloudLoading(true);
+      if (!cancelled) {
+        setCloudLoading(true);
+        setCloudSyncError(null);
+      }
     });
 
-    fetchUserEmergencies(session.uid)
-      .then((records) => {
-        if (!cancelled) {
-          setCloudEmergencies(records);
+    Promise.allSettled([
+      fetchUserActivities(uid),
+      fetchUserEmergencies(uid),
+    ])
+      .then(async ([activitiesRes, emergenciesRes]) => {
+        if (cancelled) return;
+
+        let loadedCloudActivities: ActivityLogEntry[] = [];
+        let activitiesFailed = false;
+
+        if (activitiesRes.status === 'fulfilled') {
+          loadedCloudActivities = activitiesRes.value;
+          setCloudActivities(loadedCloudActivities);
+        } else {
+          activitiesFailed = true;
         }
-      })
-      .catch(() => {
-        // Keep local activity log visible if cloud fetch fails
+
+        if (emergenciesRes.status === 'fulfilled') {
+          setCloudEmergencies(emergenciesRes.value);
+        }
+
+        if (activitiesFailed) {
+          setCloudSyncError(
+            'Could not sync cloud activities from Firebase right now. Showing saved records.'
+          );
+          return;
+        }
+
+        // One-time bounded backfill (<= 10 items) for any unsynced local entries created offline or before cloud sync
+        const existingKeys = new Set(
+          loadedCloudActivities.map((item) => `${item.emergencyId}::${item.type}`)
+        );
+        const unsyncedLocal = loadLocalActivities(uid)
+          .filter(
+            (item) =>
+              item.source !== 'cloud' &&
+              !existingKeys.has(`${item.emergencyId}::${item.type}`)
+          )
+          .slice(0, 10);
+
+        if (unsyncedLocal.length > 0) {
+          const uploaded: ActivityLogEntry[] = [];
+          for (const entry of unsyncedLocal) {
+            if (cancelled) return;
+            try {
+              const saved = await saveUserActivity(uid, entry);
+              markLocalActivitySynced(uid, entry.emergencyId, entry.type);
+              if (saved) {
+                uploaded.push(saved);
+              }
+            } catch {
+              // Stop backfill on write failure; error already logged via handleFirestoreError
+              break;
+            }
+          }
+          if (!cancelled && uploaded.length > 0) {
+            setCloudActivities((prev) =>
+              mergeAllActivities([...uploaded, ...prev], [], [])
+            );
+          }
+        }
       })
       .finally(() => {
         if (!cancelled) setCloudLoading(false);
@@ -164,11 +238,11 @@ export function ActivitiesPanel() {
     return () => {
       cancelled = true;
     };
-  }, [session]);
+  }, [session, isCloudEligible, syncRetryNonce]);
 
   const allActivities = useMemo(
-    () => mergeActivitiesWithCloudEmergencies(localEntries, cloudEmergencies),
-    [localEntries, cloudEmergencies]
+    () => mergeAllActivities(cloudActivities, localEntries, cloudEmergencies),
+    [cloudActivities, localEntries, cloudEmergencies]
   );
 
   const summary = useMemo(
@@ -181,10 +255,25 @@ export function ActivitiesPanel() {
     [allActivities, activeFilter]
   );
 
+  const hasUnsyncedLocalOnly = useMemo(() => {
+    const cloudKeys = new Set(
+      cloudActivities.map((item) => `${item.emergencyId}::${item.type}`)
+    );
+    return localEntries.some(
+      (item) =>
+        item.source !== 'cloud' &&
+        !cloudKeys.has(`${item.emergencyId}::${item.type}`)
+    );
+  }, [cloudActivities, localEntries]);
+
   const handleClearLocal = () => {
     if (!session) return;
     clearLocalActivities(session.uid);
     setLocalEntries([]);
+  };
+
+  const handleRetrySync = () => {
+    setSyncRetryNonce((n) => n + 1);
   };
 
   if (!authReady) {
@@ -238,7 +327,7 @@ export function ActivitiesPanel() {
       {/* Header Bar */}
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-white/80 bg-white/75 px-6 py-5 shadow-[0_8px_32px_rgba(0,0,0,0.04)] backdrop-blur-2xl">
         <div className="flex items-center gap-3.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0071E3]/10 text-[#0071E3]">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#0071E3]/10 text-[#0071E3]">
             <History className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
@@ -246,32 +335,53 @@ export function ActivitiesPanel() {
               Activities
             </h1>
             <p className="text-xs text-[#6E6E73]">
-              Saved log of ambulance dispatches, arrivals, completed trips, and
-              cancellations
+              {isCloudEligible
+                ? 'Permanently synced to Firebase across your devices'
+                : 'Saved locally in Guest Mode · Sign in to sync with Firebase'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {localEntries.length > 0 && (
+          {hasUnsyncedLocalOnly && (
             <button
               type="button"
               onClick={handleClearLocal}
-              className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-white/80 px-4 py-2 text-xs font-medium text-[#6E6E73] transition-all hover:bg-white hover:text-[#1D1D1F]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-black/10 bg-white/80 px-4 py-2 text-xs font-medium text-[#6E6E73] transition-all hover:bg-white hover:text-[#1D1D1F] whitespace-nowrap"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Clear Local Log</span>
+              <span>Clear Local Cache</span>
             </button>
           )}
           <Link
             href="/hud"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3] px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-500/25 transition-all hover:bg-[#0077ED]"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[#0071E3] px-4 py-2 text-xs font-semibold text-white shadow-sm shadow-blue-500/25 transition-all hover:bg-[#0077ED] whitespace-nowrap"
           >
             <span>Open Live HUD</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>
       </div>
+
+      {cloudSyncError && (
+        <div
+          role="status"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-50/90 px-4 py-3 text-xs text-amber-900"
+        >
+          <span className="inline-flex items-center gap-2 font-medium">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+            <span>{cloudSyncError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={handleRetrySync}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-900 shadow-sm transition-colors hover:bg-amber-100 whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retry Sync</span>
+          </button>
+        </div>
+      )}
 
       {/* 4 Summary Metrics */}
       <div className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -466,12 +576,19 @@ export function ActivitiesPanel() {
                     <span className="whitespace-nowrap">
                       {formatActivityDate(entry.timestamp)}
                     </span>
-                    {entry.source === 'cloud' && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-black/5 bg-black/[0.03] px-2 py-0.5 text-[10px] font-medium">
-                        <Cloud className="h-2.5 w-2.5 text-[#0071E3]" />
-                        Synced
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E6E73]">
+                      {entry.source === 'cloud' ? (
+                        <>
+                          <Cloud
+                            className="h-3 w-3 text-[#0071E3]"
+                            aria-hidden="true"
+                          />
+                          <span>Synced</span>
+                        </>
+                      ) : (
+                        <span>Local only</span>
+                      )}
+                    </span>
                   </div>
                 </div>
               </li>

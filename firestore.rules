@@ -54,6 +54,19 @@ service cloud.firestore {
         (url.size() == 0 || url.matches('^https://.*'));
     }
 
+    function isValidActivityType(activityType) {
+      return activityType is string &&
+        activityType.size() >= 1 &&
+        activityType.size() <= 32 &&
+        activityType in [
+          'EMERGENCY_TRIGGERED',
+          'AMBULANCE_ALLOCATED',
+          'AMBULANCE_ARRIVED',
+          'AMBULANCE_COMPLETED',
+          'AMBULANCE_CANCELLED'
+        ];
+    }
+
     // Pillar 2: Standalone validation helper for UserMedicalProfile
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -89,6 +102,52 @@ service cloud.firestore {
         gps.keys().hasOnly(['lat', 'lng']) &&
         gps.lat is number && gps.lat >= -90 && gps.lat <= 90 &&
         gps.lng is number && gps.lng >= -180 && gps.lng <= 180;
+    }
+
+    // Pillar 2: Standalone validation helper for immutable DriverActivity
+    function isValidDriverActivity(data, uid) {
+      return data.keys().hasAll([
+          'driverId',
+          'emergencyId',
+          'type',
+          'title',
+          'description',
+          'ambulanceId',
+          'unitNumber',
+          'driverName',
+          'distanceKm',
+          'etaLabel',
+          'gps',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'driverId',
+          'emergencyId',
+          'type',
+          'title',
+          'description',
+          'ambulanceId',
+          'unitNumber',
+          'driverName',
+          'distanceKm',
+          'etaLabel',
+          'gps',
+          'createdAt'
+        ]) &&
+        isValidId(data.driverId) &&
+        data.driverId == uid &&
+        data.driverId == request.auth.uid &&
+        isValidId(data.emergencyId) &&
+        isValidActivityType(data.type) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        (data.ambulanceId == null || isValidId(data.ambulanceId)) &&
+        (data.unitNumber == null || (data.unitNumber is string && data.unitNumber.size() >= 1 && data.unitNumber.size() <= 64)) &&
+        (data.driverName == null || (data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100)) &&
+        (data.distanceKm == null || (data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 5000)) &&
+        (data.etaLabel == null || (data.etaLabel is string && data.etaLabel.size() >= 1 && data.etaLabel.size() <= 40)) &&
+        (data.gps == null || isValidGps(data.gps)) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
     }
 
     function isValidMedicalSnapshot(profile) {
@@ -136,7 +195,15 @@ service cloud.firestore {
           'triageBrief',
           'timestamp',
           'status',
-          'hospitalEta'
+          'hospitalEta',
+          'assignedAmbulanceId',
+          'ambulanceId',
+          'ambulanceUnitNumber',
+          'ambulanceDriverName',
+          'ambulanceStatus',
+          'ambulanceLat',
+          'ambulanceLng',
+          'updatedAt'
         ]) &&
         isValidId(data.driverId) &&
         data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 100 &&
@@ -147,7 +214,15 @@ service cloud.firestore {
         data.timestamp is timestamp &&
         data.status is string && data.status.size() <= 20 &&
         data.status in ['CRITICAL', 'DISPATCHED', 'RESOLVED'] &&
-        (data.hospitalEta == null || (data.hospitalEta is string && data.hospitalEta.size() >= 1 && data.hospitalEta.size() <= 40));
+        (data.hospitalEta == null || (data.hospitalEta is string && data.hospitalEta.size() >= 1 && data.hospitalEta.size() <= 40)) &&
+        (!('assignedAmbulanceId' in data) || data.assignedAmbulanceId == null || isValidId(data.assignedAmbulanceId)) &&
+        (!('ambulanceId' in data) || data.ambulanceId == null || isValidId(data.ambulanceId)) &&
+        (!('ambulanceUnitNumber' in data) || data.ambulanceUnitNumber == null || (data.ambulanceUnitNumber is string && data.ambulanceUnitNumber.size() <= 64)) &&
+        (!('ambulanceDriverName' in data) || data.ambulanceDriverName == null || (data.ambulanceDriverName is string && data.ambulanceDriverName.size() <= 100)) &&
+        (!('ambulanceStatus' in data) || data.ambulanceStatus == null || (data.ambulanceStatus is string && data.ambulanceStatus.size() <= 32)) &&
+        (!('ambulanceLat' in data) || data.ambulanceLat == null || (data.ambulanceLat is number && data.ambulanceLat >= -90 && data.ambulanceLat <= 90)) &&
+        (!('ambulanceLng' in data) || data.ambulanceLng == null || (data.ambulanceLng is number && data.ambulanceLng >= -180 && data.ambulanceLng <= 180)) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
     }
 
     // Collection: users/{uid} (PII Isolated to owner or verified ER admin)
@@ -166,6 +241,16 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if false;
+
+      // Subcollection: users/{uid}/activities/{activityId} (Permanent per-driver activity log)
+      match /activities/{activityId} {
+        allow get: if isValidId(uid) && isValidId(activityId) && (isOwner(uid) || isAdmin());
+        // Pillar 8: Explicit owner & resource check with zero get()/exists() cost
+        allow list: if isValidId(uid) && isOwner(uid) && resource.data.driverId == request.auth.uid;
+        allow create: if isValidId(uid) && isValidId(activityId) &&
+          isOwner(uid) && isValidDriverActivity(incoming(), uid);
+        allow update, delete: if false;
+      }
     }
 
     // Collection: emergencies/{docId}
@@ -180,16 +265,29 @@ service cloud.firestore {
         incoming().driverId == request.auth.uid &&
         incoming().status == 'CRITICAL' &&
         incoming().hospitalEta == null &&
+        !('assignedAmbulanceId' in incoming()) &&
+        !('ambulanceId' in incoming()) &&
         incoming().timestamp == request.time;
       allow update: if isValidId(docId) && isVerifiedUser() &&
         isValidEmergency(incoming()) &&
         incoming().driverId == existing().driverId &&
         incoming().timestamp == existing().timestamp &&
         (
-          // Action 1: Verified ER admin/dispatcher assigns dispatch ETA or updates status
+          // Action 1: Verified ER admin/dispatcher assigns ambulance, ETA, or updates status
           (
             isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'hospitalEta'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'hospitalEta',
+              'assignedAmbulanceId',
+              'ambulanceId',
+              'ambulanceUnitNumber',
+              'ambulanceDriverName',
+              'ambulanceStatus',
+              'ambulanceLat',
+              'ambulanceLng',
+              'updatedAt'
+            ])
           ) ||
           // Action 2: Driver resolves their own active (non-terminal) emergency
           (

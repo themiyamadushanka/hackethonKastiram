@@ -29,12 +29,15 @@ import {
 import appletConfig from '@/firebase-applet-config.json';
 import {
   DEFAULT_MEDICAL_PROFILE,
+  type ActivityEventType,
+  type ActivityLogEntry,
   type EmergencyRecord,
   type EmergencyStatus,
   type LiveAmbulanceData,
   type MedicalProfile,
   type PatientDispatchProgress,
 } from './types';
+import { sanitizeActivityPayload } from './activities';
 import { validateMedicalProfile } from './escalation';
 import {
   AMBULANCE_FIRESTORE_DATABASE_ID,
@@ -130,24 +133,20 @@ let auth: Auth | null = null;
 let db: Firestore | null = null;
 let ambulanceDb: Firestore | null = null;
 
-if (resolvedConfig) {
+if (typeof window !== 'undefined' && resolvedConfig) {
   try {
     app = getApps().length > 0 ? getApps()[0] : initializeApp(resolvedConfig);
-    if (typeof window !== 'undefined') {
-      try {
-        auth = initializeAuth(app, {
-          persistence: [
-            indexedDBLocalPersistence,
-            browserLocalPersistence,
-            inMemoryPersistence,
-          ],
-          popupRedirectResolver: browserPopupRedirectResolver,
-        });
-      } catch {
-        // Auth was already initialized on this FirebaseApp instance (e.g., Fast Refresh)
-        auth = getAuth(app);
-      }
-    } else {
+    try {
+      auth = initializeAuth(app, {
+        persistence: [
+          indexedDBLocalPersistence,
+          browserLocalPersistence,
+          inMemoryPersistence,
+        ],
+        popupRedirectResolver: browserPopupRedirectResolver,
+      });
+    } catch {
+      // Auth was already initialized on this FirebaseApp instance (e.g., Fast Refresh)
       auth = getAuth(app);
     }
     db = resolvedConfig.firestoreDatabaseId
@@ -163,7 +162,7 @@ if (resolvedConfig) {
   }
 }
 
-export const isFirebaseConfigured = Boolean(app && auth && db);
+export const isFirebaseConfigured = Boolean(resolvedConfig);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 export { app, auth, db, ambulanceDb, browserPopupRedirectResolver };
@@ -633,4 +632,148 @@ export async function fetchActiveUserEmergency(
     (a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)
   )[0];
 }
+
+const persistedCloudActivityKeys = new Set<string>();
+
+function parseCloudActivityDoc(
+  docId: string,
+  data: Record<string, unknown>
+): ActivityLogEntry {
+  const rawCreatedAt = data.createdAt as
+    | { toDate?: () => Date }
+    | string
+    | undefined;
+  const isoTimestamp =
+    rawCreatedAt &&
+    typeof rawCreatedAt === 'object' &&
+    typeof rawCreatedAt.toDate === 'function'
+      ? rawCreatedAt.toDate().toISOString()
+      : typeof rawCreatedAt === 'string'
+        ? rawCreatedAt
+        : new Date().toISOString();
+
+  const rawGps =
+    data.gps && typeof data.gps === 'object'
+      ? (data.gps as { lat?: unknown; lng?: unknown })
+      : null;
+  const gps =
+    rawGps && typeof rawGps.lat === 'number' && typeof rawGps.lng === 'number'
+      ? { lat: rawGps.lat, lng: rawGps.lng }
+      : null;
+
+  return {
+    id: docId,
+    emergencyId: typeof data.emergencyId === 'string' ? data.emergencyId : docId,
+    type: (data.type as ActivityEventType) || 'EMERGENCY_TRIGGERED',
+    title: typeof data.title === 'string' ? data.title : 'Emergency Activity',
+    description: typeof data.description === 'string' ? data.description : '',
+    timestamp: isoTimestamp,
+    ambulanceId:
+      typeof data.ambulanceId === 'string' ? data.ambulanceId : null,
+    unitNumber: typeof data.unitNumber === 'string' ? data.unitNumber : null,
+    driverName: typeof data.driverName === 'string' ? data.driverName : null,
+    distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : null,
+    etaLabel: typeof data.etaLabel === 'string' ? data.etaLabel : null,
+    gps,
+    source: 'cloud',
+  };
+}
+
+/**
+ * Permanently saves an immutable driver activity milestone to
+ * `users/{uid}/activities/{activityId}`.
+ * Deduplicates in-memory and checks for an existing immutable document before
+ * writing so page refreshes never waste writes or trigger update-denied errors.
+ */
+export async function saveUserActivity(
+  uid: string,
+  incoming: Omit<ActivityLogEntry, 'id' | 'timestamp'> & {
+    id?: string;
+    timestamp?: string;
+  }
+): Promise<ActivityLogEntry | null> {
+  if (!db || !uid.trim()) return null;
+  const sanitized = sanitizeActivityPayload(uid, incoming);
+  if (!sanitized) return null;
+
+  const { activityId, payload } = sanitized;
+  const dedupeKey = `${payload.driverId}::${activityId}`;
+  if (persistedCloudActivityKeys.has(dedupeKey)) {
+    return null;
+  }
+
+  const path = `users/${payload.driverId}/activities/${activityId}`;
+  const activityRef = doc(db, 'users', payload.driverId, 'activities', activityId);
+
+  try {
+    const existingSnap = await getDoc(activityRef);
+    if (existingSnap.exists()) {
+      persistedCloudActivityKeys.add(dedupeKey);
+      return parseCloudActivityDoc(
+        existingSnap.id,
+        existingSnap.data() as Record<string, unknown>
+      );
+    }
+
+    await setDoc(activityRef, {
+      ...payload,
+      createdAt: serverTimestamp(),
+    });
+    persistedCloudActivityKeys.add(dedupeKey);
+
+    return {
+      id: activityId,
+      emergencyId: payload.emergencyId,
+      type: payload.type,
+      title: payload.title,
+      description: payload.description,
+      timestamp: incoming.timestamp || new Date().toISOString(),
+      ambulanceId: payload.ambulanceId,
+      unitNumber: payload.unitNumber,
+      driverName: payload.driverName,
+      distanceKm: payload.distanceKm,
+      etaLabel: payload.etaLabel,
+      gps: payload.gps,
+      source: 'cloud',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Fetches up to 100 permanent activity records from `users/{uid}/activities`,
+ * scoped strictly with `where('driverId', '==', uid)` to satisfy Firestore
+ * Query Enforcer rules without requiring a composite index.
+ */
+export async function fetchUserActivities(
+  uid: string
+): Promise<ActivityLogEntry[]> {
+  if (!db || !uid.trim()) return [];
+  const safeUid = uid.trim();
+  const path = `users/${safeUid}/activities`;
+
+  try {
+    const q = query(
+      collection(db, 'users', safeUid, 'activities'),
+      where('driverId', '==', safeUid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    const entries = snap.docs.map((docSnap) => {
+      const parsed = parseCloudActivityDoc(
+        docSnap.id,
+        docSnap.data() as Record<string, unknown>
+      );
+      persistedCloudActivityKeys.add(`${safeUid}::${docSnap.id}`);
+      return parsed;
+    });
+    return entries.sort(
+      (a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
 

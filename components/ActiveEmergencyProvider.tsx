@@ -16,6 +16,7 @@ import {
   fetchActiveUserEmergency,
   isFirebaseConfigured,
   resolveEmergencyRecord,
+  saveUserActivity,
   subscribeToAmbulanceLocation,
   subscribeToEmergency,
   subscribeToPatientProgress,
@@ -34,10 +35,11 @@ import {
   savePersistedActiveEmergency,
   shouldLockDriverMonitoring,
 } from '@/lib/activeEmergency';
-import { appendActivityLog } from '@/lib/activities';
+import { appendActivityLog, markLocalActivitySynced } from '@/lib/activities';
 import { buildFirstAidSpeechScript, haversineDistanceKm } from '@/lib/escalation';
 import { speakAlert, stopSpeech } from '@/lib/audio';
 import type {
+  ActivityLogEntry,
   AmbulanceProgressStatus,
   EmergencyRecord,
   GpsCoordinates,
@@ -551,7 +553,37 @@ export function ActiveEmergencyProvider({
 
   const isMonitoringLocked = shouldLockDriverMonitoring(activeEmergency);
 
-  // 6. Automatically record key emergency & ambulance milestones to persistent Activities log
+  const recordActivityMilestone = useCallback(
+    (
+      uid: string,
+      incoming: Omit<ActivityLogEntry, 'id' | 'timestamp'> & {
+        id?: string;
+        timestamp?: string;
+      }
+    ) => {
+      appendActivityLog(uid, incoming);
+
+      const canSyncCloud =
+        session &&
+        session.uid === uid &&
+        session.mode === 'firebase' &&
+        session.emailVerified &&
+        isFirebaseConfigured;
+
+      if (!canSyncCloud) return;
+
+      saveUserActivity(uid, incoming)
+        .then(() => {
+          markLocalActivitySynced(uid, incoming.emergencyId, incoming.type);
+        })
+        .catch(() => {
+          // Structured Firestore error already logged by handleFirestoreError; local cache stays intact
+        });
+    },
+    [session]
+  );
+
+  // 6. Automatically record key emergency & ambulance milestones to local cache & Firestore
   useEffect(() => {
     if (!session || !activeEmergency) return;
     const uid = session.uid;
@@ -567,7 +599,7 @@ export function ActiveEmergencyProvider({
       activeEmergency.status === 'DISPATCHED' &&
       activeEmergency.assignedAmbulanceId
     ) {
-      appendActivityLog(uid, {
+      recordActivityMilestone(uid, {
         emergencyId: activeEmergency.id,
         type: 'AMBULANCE_ALLOCATED',
         title: `Ambulance Allocated · ${unitNumber ?? activeEmergency.assignedAmbulanceId}`,
@@ -584,7 +616,7 @@ export function ActiveEmergencyProvider({
     }
 
     if (cancelLock.locked && activeEmergency.assignedAmbulanceId) {
-      appendActivityLog(uid, {
+      recordActivityMilestone(uid, {
         emergencyId: activeEmergency.id,
         type: 'AMBULANCE_ARRIVED',
         title:
@@ -606,7 +638,7 @@ export function ActiveEmergencyProvider({
       effectiveProgressStatus === 'COMPLETED' ||
       activeEmergency.status === 'RESOLVED'
     ) {
-      appendActivityLog(uid, {
+      recordActivityMilestone(uid, {
         emergencyId: activeEmergency.id,
         type: 'AMBULANCE_COMPLETED',
         title: unitNumber
@@ -634,6 +666,7 @@ export function ActiveEmergencyProvider({
     cancelLock.locked,
     liveAmbulanceDistanceKm,
     ambulanceTelemetry?.etaLabel,
+    recordActivityMilestone,
   ]);
 
   const dispatchEmergency = useCallback(
@@ -773,7 +806,7 @@ export function ActiveEmergencyProvider({
         }
       }
 
-      appendActivityLog(session.uid, {
+      recordActivityMilestone(session.uid, {
         emergencyId: persistedRecord.id,
         type: 'EMERGENCY_TRIGGERED',
         title: 'Emergency SOS Sent',
@@ -801,7 +834,7 @@ export function ActiveEmergencyProvider({
           .catch(() => {});
       }
     },
-    [profile, session]
+    [profile, recordActivityMilestone, session]
   );
 
   const simulateErDispatch = useCallback(
@@ -912,7 +945,7 @@ export function ActiveEmergencyProvider({
       const driverName =
         liveAmbulance?.driverName || patientProgress?.driverName || null;
 
-      appendActivityLog(session.uid, {
+      recordActivityMilestone(session.uid, {
         emergencyId: activeEmergency.id,
         type: 'AMBULANCE_CANCELLED',
         title: unitNumber
@@ -970,6 +1003,7 @@ export function ActiveEmergencyProvider({
     liveAmbulanceDistanceKm,
     patientProgress?.driverName,
     patientProgress?.unitNumber,
+    recordActivityMilestone,
     session,
   ]);
 
