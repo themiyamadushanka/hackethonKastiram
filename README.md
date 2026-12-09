@@ -13,11 +13,12 @@
 
 ## 🌐 Live Ecosystem & Repositories
 
-| Module | Role | Live Link / Download | Source Repository |
-| :--- | :--- | :--- | :--- |
-| **1. Driver Webapp (HUD & Citizen OS)** | In-car webcam/mobile monitoring, 10s voice verification, Medical ID & Bystander First-Aid Mode | [pulseshield-xi.vercel.app](https://pulseshield-xi.vercel.app/) | *Main Repo (`pulseshield`)* |
-| **2. 1990 Control Room (Admin Console)** | Live emergency command center, multi-pin fleet map, Gemini AI ambulance allocator & ER triage | [pulseshieldadmin.vercel.app](https://pulseshieldadmin.vercel.app/) | [pulseshieldAdmin](https://github.com/themiyamadushanka/pulseshieldAdmin.git) |
-| **3. Ambulance Driver Android App** | Suwa Seriya driver app with live GPS sharing, status toggle & turn-by-turn mission dispatch | [Download Android APK (Google Drive)](https://drive.google.com/file/d/1RX1kTkNb1KKBB8IjuuqI2P4cmkTZfhws/view?usp=drivesdk) | [pulseshielddriverapp](https://github.com/themiyamadushanka/pulseshielddriverapp.git) |
+| Module | Live / APK | Source |
+| :--- | :--- | :--- |
+| **1. Driver HUD** | [Open App](https://pulseshield-xi.vercel.app/) | *Main Repo* |
+| **2. 1990 Console** | [Open Admin](https://pulseshieldadmin.vercel.app/) | [GitHub](https://github.com/themiyamadushanka/pulseshieldAdmin.git) |
+| **3. Ambulance App** | [Download APK](https://drive.google.com/file/d/1RX1kTkNb1KKBB8IjuuqI2P4cmkTZfhws/view?usp=drivesdk) | [GitHub](https://github.com/themiyamadushanka/pulseshielddriverapp.git) |
+
 
 ---
 
