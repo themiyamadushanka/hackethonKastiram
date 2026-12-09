@@ -9,7 +9,6 @@ import {
   Droplets,
   HeartPulse,
   Save,
-  Webhook,
 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import { BLOOD_TYPES, type BloodType, type MedicalProfile } from '@/lib/types';
@@ -234,29 +233,6 @@ export default function ProfilePage() {
             {fieldErrors.emergencyContact && (
               <p className="mt-1 text-xs font-medium text-red-600">
                 {fieldErrors.emergencyContact}
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label
-              htmlFor="profile-webhook"
-              className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#1D1D1F]"
-            >
-              <Webhook className="h-3.5 w-3.5 text-[#0071E3]" aria-hidden="true" />
-              <span>Dispatch Webhook URL (Optional)</span>
-            </label>
-            <input
-              id="profile-webhook"
-              type="url"
-              value={form.webhookUrl}
-              onChange={(e) => updateField('webhookUrl', e.target.value)}
-              placeholder="https://n8n.yourdomain.com/webhook/pulseshield"
-              className="w-full rounded-2xl border border-black/10 bg-white/85 px-4 py-3 font-mono text-xs text-[#1D1D1F] outline-none transition-all focus:border-[#0071E3] focus:ring-4 focus:ring-[#0071E3]/15 sm:text-sm"
-            />
-            {fieldErrors.webhookUrl && (
-              <p className="mt-1 text-xs font-medium text-red-600">
-                {fieldErrors.webhookUrl}
               </p>
             )}
           </div>

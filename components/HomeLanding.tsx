@@ -335,6 +335,39 @@ export function HomeLanding() {
           </div>
         </div>
       </section>
+
+      {/* Full Emergency Ecosystem Callout */}
+      <section
+        aria-labelledby="full-system-heading"
+        className="mt-10 sm:mt-12"
+      >
+        <div className="flex flex-col items-start justify-between gap-6 rounded-3xl border border-white/80 bg-white/75 p-6 shadow-[0_8px_32px_rgba(0,0,0,0.04)] backdrop-blur-2xl sm:flex-row sm:items-center sm:p-8">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold text-[#0071E3]">
+              Connected Emergency Network
+            </p>
+            <h2
+              id="full-system-heading"
+              className="mt-1 text-balance text-2xl font-bold tracking-tight text-[#1D1D1F]"
+            >
+              See how the entire rescue pipeline works together.
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-[#6E6E73]">
+              Explore the Admin Control Room with AI Autopilot dispatch and
+              download the Ambulance Responder App to test the full end-to-end
+              emergency workflow.
+            </p>
+          </div>
+
+          <Link
+            href="/system"
+            className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-full bg-[#0071E3] px-7 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-500/25 transition-all duration-150 hover:bg-[#0077ED] active:scale-[0.98] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2"
+          >
+            <span>Try Full System</span>
+            <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </Link>
+        </div>
+      </section>
     </div>
   );
 }
